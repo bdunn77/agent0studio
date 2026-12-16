@@ -251,7 +251,7 @@ export const store = createStore("agent0StudioStore", {
     try {
       const snapshot = {
         model: this.model,
-        selectedModels: [this.model, ...(this.selectedModels || []).filter((id) => id !== this.model)].slice(0, 6),
+        selectedModels: [this.model, ...(this.selectedModels || []).filter((id) => id !== this.model)],
         aspectRatio: this.aspectRatio,
         resolution: this.resolution,
         quality: this.quality,
@@ -299,7 +299,7 @@ export const store = createStore("agent0StudioStore", {
     const extras = (saved.selectedModels || []).filter((id) => this.modelById(id));
     if (extras.length) {
       const rest = extras.filter((id) => id !== this.model);
-      this.selectedModels = [this.model, ...rest].slice(0, 6);
+      this.selectedModels = [this.model, ...rest];
     }
     if (saved.aspectRatio && this.modelAspectRatios.includes(saved.aspectRatio)) {
       this.aspectRatio = saved.aspectRatio;
@@ -598,7 +598,7 @@ export const store = createStore("agent0StudioStore", {
     const list = (this.selectedModels || []).filter((id) => !!this.modelById(id));
     const primary = this.model && this.modelById(this.model) ? this.model : (list[0] || "");
     if (!primary) return [];
-    return [primary, ...list.filter((id) => id !== primary)].slice(0, 6);
+    return [primary, ...list.filter((id) => id !== primary)];
   },
 
   isModelSelected(id) { return (this.selectedModels || []).includes(id); },
@@ -612,7 +612,7 @@ export const store = createStore("agent0StudioStore", {
   // an extra chip, or picking a model would silently start a multi-model run.
   modelsInSync() {
     const list = (this.selectedModels || []).filter((id) => this.modelById(id));
-    return [this.model, ...list.filter((id) => id !== this.model)].filter(Boolean).slice(0, 6);
+    return [this.model, ...list.filter((id) => id !== this.model)].filter(Boolean);
   },
 
   // Attached references pin the run to reference-capable models. A non-reference
@@ -645,7 +645,7 @@ export const store = createStore("agent0StudioStore", {
     // Swap the previous primary for the new one; keep any extra models.
     list = list.map((x) => (x === previous ? id : x));
     if (!list.includes(id)) list.unshift(id);
-    list = [...new Set(list)].slice(0, 6);
+    list = [...new Set(list)];
 
     this.selectedModels = list;
     this.model = id;
@@ -658,7 +658,6 @@ export const store = createStore("agent0StudioStore", {
     const at = list.indexOf(id);
     if (at >= 0) list.splice(at, 1); else {
       if (this._refBlocksModel(id)) return;
-      if (list.length >= 6) { this._notify("info", "Up to 6 models per run"); return; }
       list.push(id);
     }
     if (!list.length) list.push(this.model || "z-image-turbo");
@@ -679,7 +678,6 @@ export const store = createStore("agent0StudioStore", {
     if (!id || list.includes(id) || !this.modelById(id)) return;
     if (el) el.value = "";
     if (this._refBlocksModel(id)) return;
-    if (list.length >= 6) { this._notify("info", "Up to 6 models per run"); return; }
     list.push(id);
     list.sort((a, b) => this.models.findIndex((m) => m.id === a) - this.models.findIndex((m) => m.id === b));
     this.selectedModels = list;

@@ -27,7 +27,7 @@ plugin's own `data/` directory and are removed with the plugin.
 | Area | Features |
 |---|---|
 | Create | Prompt, negative prompt, image model picker (54 models as of the last check) with per-model aspect ratios / resolutions / qualities / steps, style presets, image count 1-4, seed, CFG, transparent background, watermark and safe-mode toggles, output format (WEBP / PNG / JPEG) |
-| Multi-model | Pick up to 6 models for one run; each result is tagged with the model that made it, and failures are named per model with a Retry button |
+| Multi-model | Pick any number of models for one run; each result is tagged with the model that made it, and failures are named per model with a Retry button |
 | Prompt tools | Enhance prompt, Expand prompt, From image (writes a prompt by looking at your picture), Surprise (instant, offline), AI invents, Remix, 10 detailed starter templates, saved prompts |
 | Adjust | Brightness, contrast, saturation, sharpness, blur, warmth — non-destructive, always applied against the original |
 | Remove background | Local AI segmentation (rembg / ONNX ISNet or U²-Net), with alpha-matting edge refinement; falls back to border flood fill when the AI stack is unavailable |
@@ -134,6 +134,12 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
   same seed.
 
 ## Changelog
+
+### 1.18.2 — no model cap per run
+
+- Removed the 6-model limit on multi-model runs. `MAX_MODELS` in `api/generate.py` and the
+  `slice(0, 6)` / `list.length >= 6` guards in the store are gone, so a run can use any
+  number of distinct models from the catalogue (one gateway call per model, sequentially).
 
 ### 1.18.1 — release audit
 

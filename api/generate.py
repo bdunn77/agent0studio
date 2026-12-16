@@ -12,9 +12,6 @@ from helpers.api import ApiHandler, Request, Response
 
 from usr.plugins.agent0studio.helpers import studio
 
-MAX_MODELS = 6
-
-
 SEED_MAX = 999999999
 
 
@@ -82,7 +79,8 @@ def _requested_models(input: dict) -> list[str]:
             continue
         seen.add(model_id)
         ordered.append(model_id)
-    return ordered[:MAX_MODELS]
+    # No cap: a run may use as many distinct models as the caller sends.
+    return ordered
 
 
 TRANSIENT_MARKERS = (
