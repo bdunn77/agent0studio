@@ -1,0 +1,11 @@
+name: agent0studio
+title: Agent0 Studio
+description: Venice-style image creation and editing studio powered by the Agent Zero API key — generate with 54 models, remove backgrounds, upscale, adjust, crop, add text and chat with a vision AI about your images.
+version: 1.18.0
+author: Brent Dunn
+license: MIT
+tags: [image, generation, editing, upscale, background-removal, chat, venice]
+settings_sections:
+  - agent
+per_project_config: false
+per_agent_config: false

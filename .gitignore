@@ -1,0 +1,8 @@
+# User data: the library of generated images, thumbnails and exports.
+# Never ship these - they are large and specific to one install.
+data/
+exports/
+__pycache__/
+*.pyc
+.venv/
+.bak-nomask/

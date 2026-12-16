@@ -1,0 +1,1346 @@
+<html>
+<head>
+  <title>Agent0 Studio</title>
+  <link rel="stylesheet" href="/plugins/agent0studio/webui/studio.css?v=112">
+  <script type="module" src="/plugins/agent0studio/webui/studio-store-v85.js?v=117"></script>
+</head>
+<body>
+<div x-data>
+  <template x-if="$store.agent0StudioStore">
+    <div class="vs-root" x-init="$store.agent0StudioStore.closeDuplicateStudios($el); $store.agent0StudioStore.onOpen()" x-destroy="$store.agent0StudioStore.cleanup()">
+
+      <!-- top bar -->
+      <div class="vs-top">
+        <button class="vs-tab" :class="$store.agent0StudioStore.tab==='image' && 'active'" @click="$store.agent0StudioStore.tab='image'">Image</button>
+        <button class="vs-tab" disabled title="Video is not available on the Agent Zero API key">Video</button>
+        <button class="vs-tab" disabled title="Audio is not available on the Agent Zero API key">Audio</button>
+        <button class="vs-tab" :class="$store.agent0StudioStore.tab==='chat' && 'active'" @click="$store.agent0StudioStore.tab='chat'">Chat</button>
+        <span style="flex:1"></span>
+        <template x-if="$store.agent0StudioStore.busy">
+          <div class="vs-busy"><div class="vs-spin"></div><span x-text="$store.agent0StudioStore.jobsLabel"></span></div>
+        </template>
+        <!-- Runs overlap on purpose: each in-flight generation is listed here
+             so a queued second render is visible instead of looking ignored. -->
+        <template x-if="$store.agent0StudioStore.runningJobs">
+          <div class="vs-jobs">
+            <template x-for="j in $store.agent0StudioStore.jobs" :key="j.id">
+              <span class="vs-job">
+                <i class="vs-spin"></i>
+                <span class="vs-job-phase" x-text="j.phase"></span>
+                <span class="vs-job-label" x-text="j.label"></span>
+              </span>
+            </template>
+          </div>
+        </template>
+        <span class="vs-badge" x-text="($store.agent0StudioStore.imageWidth||0)+' x '+($store.agent0StudioStore.imageHeight||0)" x-show="$store.agent0StudioStore.image"></span>
+      </div>
+
+      <!-- IMAGE TAB -->
+      <div class="vs-body" x-show="$store.agent0StudioStore.tab==='image'">
+        <!-- left controls -->
+        <div class="vs-panel">
+          <div class="vs-card vs-prompt-card">
+            <label class="vs-label">Prompt</label>
+            <textarea class="vs-prompt" :style="$store.agent0StudioStore.promptBoxStyle" x-model="$store.agent0StudioStore.prompt"
+                      :placeholder="'Describe your image'"
+                      @keydown.ctrl.enter="$store.agent0StudioStore.generate()"></textarea>
+            <div class="vs-row" style="margin-top:.4rem">
+              <button class="vs-btn" @click="$store.agent0StudioStore.enhancePrompt('enhance')" :disabled="$store.agent0StudioStore.busy || !$store.agent0StudioStore.prompt.trim()">Enhance prompt</button>
+              <button class="vs-btn" @click="$store.agent0StudioStore.enhancePrompt('expand')" :disabled="$store.agent0StudioStore.busy || !$store.agent0StudioStore.prompt.trim()">Expand prompt</button>
+              <button class="vs-btn" @click="$store.agent0StudioStore.enhancePrompt('describe')" :disabled="$store.agent0StudioStore.busy || !$store.agent0StudioStore.image" title="Describe the loaded image into a prompt">From image</button>
+              <div style="position:relative">
+                <button class="vs-btn" :class="$store.agent0StudioStore.starterMenuOpen && 'vs-btn-primary'"
+                        @click="$store.agent0StudioStore.toggleStarterMenu()"
+                        title="Starter templates">Templates ▾</button>
+                <button class="vs-btn vs-btn-primary" @click="$store.agent0StudioStore.surpriseMe('local')"
+                        :disabled="$store.agent0StudioStore.surpriseBusy"
+                        :title="'Invent a brand new idea instantly - '+($store.agent0StudioStore.surpriseSpace||0).toLocaleString()+' combinations'"
+                        x-text="$store.agent0StudioStore.surpriseBusy ? '…' : '✦ Surprise (instant)'"></button>
+                <button class="vs-btn" @click="$store.agent0StudioStore.remixPrompt()"
+                        :disabled="$store.agent0StudioStore.surpriseBusy || !$store.agent0StudioStore.prompt.trim()"
+                        title="Keep the subject, change one thing about how it is made or lit">✦ Remix</button>
+                <button class="vs-btn" @click="$store.agent0StudioStore.surpriseMe('ai')"
+                        :disabled="$store.agent0StudioStore.surpriseBusy"
+                        title="One idea written by the chat model - slower, small chat cost, more coherent than recombination">✦ AI invents</button>
+                <select class="vs-select" style="width:auto" x-model="$store.agent0StudioStore.surpriseTheme"
+                        title="Narrow the surprise to a theme">
+                  <option value="">Any theme</option>
+                  <template x-for="t in $store.agent0StudioStore.surpriseThemes" :key="t">
+                    <option :value="t" x-text="t"></option>
+                  </template>
+                </select>
+                <button class="vs-btn" @click="$store.agent0StudioStore.savePrompt()"
+                        :disabled="!$store.agent0StudioStore.prompt.trim()" title="Save this prompt">☆ Save</button>
+              </div>
+              <div class="vs-hint" style="margin-top:.2rem">
+                <strong>Surprise</strong> recombines prompt parts on your machine - instant and free
+                (&plusmn;3.1 billion combinations). <strong>AI invents</strong> asks the chat model for one
+                original idea - slower, costs a fraction of a cent, and stays coherent.
+                <span x-show="$store.agent0StudioStore.lastSurpriseLabel"
+                      x-text="' ' + $store.agent0StudioStore.lastSurpriseLabel"></span>
+              </div>
+                <div class="vs-starter-menu" x-show="$store.agent0StudioStore.starterMenuOpen"
+                     @click.outside="$store.agent0StudioStore.starterMenuOpen=false" style="display:none">
+                  <template x-for="tpl in $store.agent0StudioStore.starters" :key="tpl.label">
+                    <button type="button" class="vs-starter-row"
+                            @click="$store.agent0StudioStore.applyStarter(tpl)"
+                            :title="tpl.prompt"
+                            x-text="tpl.label"></button>
+                  </template>
+                </div>
+              </div>
+
+            <div class="vs-model-limits" x-show="($store.agent0StudioStore.promptLimits||[]).length > 1">
+              <template x-for="l in $store.agent0StudioStore.promptLimits" :key="l.id">
+                <span class="vs-limit-chip"
+                      :class="l.over ? 'is-over' : ''"
+                      :title="l.over ? l.name+' allows '+l.limit+' chars — prompt will be shortened; remove this model or shorten the prompt' : l.name+' allows up to '+l.limit+' chars'">
+                  <span class="vs-limit-name" x-text="l.name"></span>
+                  <span class="vs-limit-val" x-text="l.limit.toLocaleString()"></span>
+                  <span class="vs-limit-over" x-show="l.over">over</span>
+                </span>
+              </template>
+            </div>
+            <div class="vs-row vs-prompt-count" style="margin-top:auto">
+              <span class="vs-hint"
+                    :style="$store.agent0StudioStore.promptOverLimit ? 'color:#ff6b81;font-weight:600' : ''"
+                    x-text="($store.agent0StudioStore.prompt.length)+' / '+$store.agent0StudioStore.promptLimit+' chars'+(($store.agent0StudioStore.promptLimits||[]).length>1 ? ' (strictest selected model)' : ' ('+($store.agent0StudioStore.currentModel?$store.agent0StudioStore.currentModel.name:'model')+')')"></span>
+              <span class="vs-hint" x-show="$store.agent0StudioStore.promptOverLimit">
+                — over the limit, it will be shortened for those models
+              </span>
+            </div>
+          </div>
+          <div class="vs-card vs-panel">
+            <div>
+              <label class="vs-label">Model</label>
+              <!-- The catalogue is 54 models, so the list needs to be searchable and
+                   sortable or finding a reference-capable cheap one is guesswork. -->
+              <div class="vs-row" style="flex-wrap:wrap;gap:.3rem;margin-bottom:.35rem">
+                <input class="vs-input" type="search" placeholder="Search models"
+                       style="flex:1 1 8rem;min-width:7rem"
+                       x-model="$store.agent0StudioStore.modelQuery"
+                       title="Filter by name, id, or 'refs' for reference-capable models">
+                <select class="vs-select" style="width:auto"
+                        :value="$store.agent0StudioStore.modelFilter"
+                        @change="$store.agent0StudioStore.setModelFilter($event.target.value)"
+                        title="Show only a subset of models">
+                  <option value="all">All models</option>
+                  <option value="favorites">Favourites</option>
+                  <option value="refs">Uses references</option>
+                  <option value="recent">Recently used</option>
+                  <option value="cheap">Cheap (≤ $0.03)</option>
+                  <option value="uncensored">Uncensored</option>
+                </select>
+                <select class="vs-select" style="width:auto"
+                        :value="$store.agent0StudioStore.modelSort"
+                        @change="$store.agent0StudioStore.setModelSortOrder($event.target.value)"
+                        title="Order the list">
+                  <option value="favorite">Favourites first</option>
+                  <option value="price-asc">Cheapest first</option>
+                  <option value="price-desc">Most expensive first</option>
+                  <option value="newest">Newest first</option>
+                  <option value="recent">Recently used first</option>
+                  <option value="name">Name (A–Z)</option>
+                  <option value="catalogue">Catalogue order</option>
+                </select>
+                <span class="vs-hint" x-text="$store.agent0StudioStore.modelVisibleCount+' of '+$store.agent0StudioStore.models.length"></span>
+                <button class="vs-btn" style="padding:.25rem .45rem;line-height:1"
+                        :title="$store.agent0StudioStore.modelFavorites.includes($store.agent0StudioStore.model) ? 'Remove from favourites' : 'Add to favourites'"
+                        :style="$store.agent0StudioStore.modelFavorites.includes($store.agent0StudioStore.model) ? 'color:#ffd54a' : ''"
+                        @click="$store.agent0StudioStore.toggleModelFavorite($store.agent0StudioStore.model)"
+                        x-text="$store.agent0StudioStore.modelFavorites.includes($store.agent0StudioStore.model) ? '\u2605' : '\u2606'"></button>
+              </div>
+              <select class="vs-select vs-primary-model"
+                      x-effect="(() => { const v = $store.agent0StudioStore.model || ''; $nextTick(() => { if (v && $el.value !== v) $el.value = v; }); })()"
+                      @change="$store.agent0StudioStore.setPrimaryModel($event.target.value)">
+                <template x-for="m in $store.agent0StudioStore.modelOptions" :key="m.id">
+                  <option :value="m.id" x-text="$store.agent0StudioStore.modelOptionLabel(m)"></option>
+                </template>
+              </select>
+              <div class="vs-chips">
+                <template x-for="id in $store.agent0StudioStore.activeModels" :key="id">
+                  <span class="vs-chip">
+                    <span x-text="$store.agent0StudioStore.modelLabel(id)"></span>
+                    <button type="button" class="vs-chip-x" title="Remove model"
+                            x-show="$store.agent0StudioStore.activeModels.length > 1"
+                            @click="$store.agent0StudioStore.removeModel(id)">×</button>
+                  </span>
+                </template>
+              </div>
+              <div class="vs-row" style="margin-top:.35rem">
+                <select class="vs-select vs-model-select" style="flex:1;min-width:150px"
+                        @change="$store.agent0StudioStore.addModelFromSelect($event)">
+                  <option value="">+ Add another model…</option>
+                  <template x-for="m in $store.agent0StudioStore.modelOptions" :key="m.id">
+                    <option :value="m.id" x-text="$store.agent0StudioStore.modelOptionLabel(m)"
+                            :disabled="$store.agent0StudioStore.isModelSelected(m.id)"></option>
+                  </template>
+                </select>
+              </div>
+              <div class="vs-hint" style="margin-top:.25rem" x-show="$store.agent0StudioStore.currentModelHidden">
+                <span x-text="'Still generating with '+$store.agent0StudioStore.modelOptionLabel($store.agent0StudioStore.currentModel)+' — hidden by this filter'"></span>
+              </div>
+              <div class="vs-hint" style="margin-top:.25rem" x-text="$store.agent0StudioStore.currentModelInfo"></div>
+              <div class="vs-hint" x-show="$store.agent0StudioStore.activeModels.length > 1"
+                   x-text="'Generating from '+$store.agent0StudioStore.activeModels.length+' models - one set each, for comparison'"></div>
+            </div>
+            <div class="vs-row">
+              <div style="flex:1">
+                <label class="vs-label">Aspect ratio</label>
+                <select class="vs-select" x-model="$store.agent0StudioStore.aspectRatio">
+                  <template x-for="ar in $store.agent0StudioStore.modelAspectRatios" :key="ar">
+                    <option :value="ar" x-text="ar"></option>
+                  </template>
+                </select>
+              </div>
+              <div style="width:88px">
+                <label class="vs-label">Images</label>
+                <select class="vs-select" x-model.number="$store.agent0StudioStore.count">
+                  <option :value="1">1</option>
+                  <option :value="2">2</option>
+                  <option :value="3">3</option>
+                  <option :value="4">4</option>
+                </select>
+              </div>
+            </div>
+            <button type="button" class="vs-btn vs-disclosure"
+                    :aria-expanded="$store.agent0StudioStore.showAdvanced"
+                    aria-controls="vs-advanced-panel"
+                    @click="$store.agent0StudioStore.showAdvanced=!$store.agent0StudioStore.showAdvanced"
+                    title="Style preset, quality, steps, seed, CFG and output flags">
+              <span aria-hidden="true" x-text="$store.agent0StudioStore.showAdvanced ? '▾' : '▸'"></span>
+              <span>Advanced</span>
+              <span class="vs-hint" style="margin-left:auto;font-weight:400"
+                    x-text="$store.agent0StudioStore.showAdvanced ? '' : (($store.agent0StudioStore.stylePreset||'None') + ' · quality · steps · seed')"></span>
+            </button>
+            <div class="vs-panel" x-show="$store.agent0StudioStore.savedPrompts.length || $store.agent0StudioStore.surpriseHistory.length" style="display:none">
+              <template x-if="$store.agent0StudioStore.savedPrompts.length">
+                <div>
+                  <label class="vs-label">Saved prompts <span class="vs-hint" x-text="'('+$store.agent0StudioStore.savedPrompts.length+')'"></span></label>
+                  <div class="vs-saved-list">
+                    <template x-for="(sp, i) in $store.agent0StudioStore.savedPrompts" :key="i">
+                      <div class="vs-saved-row">
+                        <button class="vs-saved-use" @click="$store.agent0StudioStore.prompt = sp" x-text="sp"></button>
+                        <button class="vs-saved-del" @click="$store.agent0StudioStore.removeSavedPrompt(sp)" title="Remove">×</button>
+                      </div>
+                    </template>
+                  </div>
+                </div>
+              </template>
+              <template x-if="$store.agent0StudioStore.surpriseHistory.length">
+                <div>
+                  <label class="vs-label">Recent surprises</label>
+                  <div class="vs-saved-list">
+                    <template x-for="(s, i) in $store.agent0StudioStore.surpriseHistory" :key="i">
+                      <div class="vs-saved-row">
+                        <button class="vs-saved-use" @click="$store.agent0StudioStore.reuseSurprise(s)">
+                          <span class="vs-badge" x-text="s.mode"></span>
+                          <span x-text="s.prompt"></span>
+                        </button>
+                      </div>
+                    </template>
+                  </div>
+                </div>
+              </template>
+            </div>
+            <div class="vs-panel" id="vs-advanced-panel" x-show="$store.agent0StudioStore.showAdvanced">
+              <div>
+                <label class="vs-label">Style preset</label>
+                <select class="vs-select" x-model="$store.agent0StudioStore.stylePreset">
+                  <template x-for="p in $store.agent0StudioStore.stylePresets" :key="p">
+                    <option :value="p" x-text="p"></option>
+                  </template>
+                </select>
+              </div>
+              <template x-if="$store.agent0StudioStore.modelResolutions.length">
+                <div>
+                  <label class="vs-label">Resolution</label>
+                  <select class="vs-select" x-model="$store.agent0StudioStore.resolution">
+                    <template x-for="r in $store.agent0StudioStore.modelResolutions" :key="r"><option :value="r" x-text="r"></option></template>
+                  </select>
+                </div>
+              </template>
+              <template x-if="$store.agent0StudioStore.modelQualities.length">
+                <div>
+                  <label class="vs-label">Quality</label>
+                  <select class="vs-select" x-model="$store.agent0StudioStore.quality">
+                    <template x-for="q in $store.agent0StudioStore.modelQualities" :key="q"><option :value="q" x-text="q"></option></template>
+                  </select>
+                </div>
+              </template>
+              <template x-if="$store.agent0StudioStore.maxSteps">
+                <div>
+                  <label class="vs-label">Steps</label>
+                  <input class="vs-input" type="number" min="1" :max="$store.agent0StudioStore.maxSteps" x-model.number="$store.agent0StudioStore.steps">
+                </div>
+              </template>
+              <div>
+                <label class="vs-label">Negative prompt</label>
+                <input class="vs-input" x-model="$store.agent0StudioStore.negativePrompt" placeholder="things to avoid">
+              </div>
+              <div>
+                <label class="vs-label">Seed
+                  <span class="vs-hint" x-text="$store.agent0StudioStore.lastSeed !== null && $store.agent0StudioStore.lastSeed !== undefined ? '(last run: '+$store.agent0StudioStore.lastSeed+')' : ''"></span>
+                </label>
+                <div class="vs-row" style="gap:.25rem">
+                  <input class="vs-input" style="flex:1" type="number" x-model.number="$store.agent0StudioStore.seed" placeholder="random">
+                  <button class="vs-btn" @click="$store.agent0StudioStore.randomSeed()" title="Pick a random seed">Random</button>
+                  <button class="vs-btn" @click="$store.agent0StudioStore.useLastSeed()" title="Reuse the seed from the last run">Last</button>
+                  <button class="vs-btn" @click="$store.agent0StudioStore.clearSeed()" title="Clear the seed">Clear</button>
+                </div>
+              </div>
+              <div class="vs-row">
+                <div style="flex:1">
+                  <label class="vs-label">CFG</label>
+                  <input class="vs-input" type="number" step="0.5" x-model.number="$store.agent0StudioStore.cfgScale" placeholder="auto">
+                </div>
+              </div>
+              <div>
+                <label class="vs-label">Output format</label>
+                <select class="vs-select" x-model="$store.agent0StudioStore.imageFormat">
+                  <option value="webp">WEBP (smallest, keeps alpha)</option>
+                  <option value="png">PNG (lossless, keeps alpha)</option>
+                  <option value="jpg">JPEG (photos, no alpha)</option>
+                </select>
+                <div class="vs-hint">4K PNG is auto-switched to WEBP: the gateway rejects PNG bodies that size.</div>
+              </div>
+              <label class="vs-row" style="gap:.35rem;font-size:.78rem;align-items:flex-start">
+                <input type="checkbox" x-model="$store.agent0StudioStore.autoEnhance" style="margin-top:.15rem">
+                <span>Automatically enhance prompt
+                  <span class="vs-hint">adds detail to prompts under
+                    <input class="vs-input" style="width:56px;padding:.1rem .25rem;display:inline-block"
+                           type="number" min="20" max="2000" x-model.number="$store.agent0StudioStore.enhanceThreshold"> characters</span>
+                </span>
+              </label>
+              <div class="vs-hint" x-show="$store.agent0StudioStore.autoEnhanced">
+                The prompt was enhanced automatically - the new text is in the Prompt box, so you can edit or undo it.
+              </div>
+              <div class="vs-row">
+                <label class="vs-row" style="gap:.35rem;font-size:.78rem"><input type="checkbox" x-model="$store.agent0StudioStore.hideWatermark"> Hide watermark</label>
+                <label class="vs-row" style="gap:.35rem;font-size:.78rem"><input type="checkbox" x-model="$store.agent0StudioStore.safeMode"> Safe mode</label>
+              </div>
+              <template x-if="$store.agent0StudioStore.supportsTransparent">
+                <label class="vs-row" style="gap:.35rem;font-size:.78rem"><input type="checkbox" x-model="$store.agent0StudioStore.transparentBackground"> Transparent background</label>
+              </template>
+            </div>
+            <div class="vs-panel">
+              <label class="vs-label">
+                References
+                <span class="vs-hint" x-show="$store.agent0StudioStore.supportsStyleRefs"
+                      x-text="'('+$store.agent0StudioStore.styleRefs.length+'/'+$store.agent0StudioStore.maxStyleRefs+')'"></span>
+                <span class="vs-hint" x-show="!$store.agent0StudioStore.supportsStyleRefs">model cannot use them</span>
+              </label>
+
+              <!-- picker: always one click away, from library OR from disk -->
+              <div class="vs-row" style="gap:.25rem">
+                <button type="button" class="vs-btn" style="flex:1"
+                        :disabled="!$store.agent0StudioStore.canAddRef"
+                        @click="$store.agent0StudioStore.toggleRefPicker()"
+                        :class="$store.agent0StudioStore.refPickerOpen && 'vs-btn-primary'">
+                  From library
+                </button>
+                <label class="vs-btn" style="flex:1;cursor:pointer"
+                       :class="!$store.agent0StudioStore.canAddRef && 'vs-btn-disabled'"
+                       :title="$store.agent0StudioStore.supportsStyleRefs ? 'Upload one or more images from this computer' : 'Switch to a reference-capable model first'">
+                  Upload
+                  <input type="file" accept="image/*" multiple style="display:none"
+                         :disabled="!$store.agent0StudioStore.canAddRef"
+                         @change="$store.agent0StudioStore.addStyleRef($event)">
+                </label>
+              </div>
+
+              <!-- when the chosen model cannot take references, say what can -->
+              <template x-if="!$store.agent0StudioStore.supportsStyleRefs">
+                <div class="vs-hint" style="margin-top:.3rem">
+                  <span x-text="'Switch to '+$store.agent0StudioStore.refModelLabel+' to use references'"></span>
+                  <button type="button" class="vs-btn" style="margin-left:.3rem"
+                          x-show="$store.agent0StudioStore.refModelOptions.length"
+                          @click="$store.agent0StudioStore.enableStyleRefs()">Switch</button>
+                </div>
+              </template>
+
+              <!-- library picker -->
+              <template x-if="$store.agent0StudioStore.refPickerOpen">
+                <div style="margin-top:.35rem">
+                  <input class="vs-input" type="text" placeholder="Filter your library"
+                         x-model="$store.agent0StudioStore.refPickerQuery" style="width:100%">
+                  <div class="vs-ab-thumbs" style="margin-top:.25rem">
+                    <template x-for="item in $store.agent0StudioStore.refPickableLibrary" :key="item.id">
+                      <button type="button" class="vs-ab-thumb"
+                              :title="item.label || item.prompt || item.id"
+                              @click="$store.agent0StudioStore.addRefFromLibrary(item)">
+                        <img :src="'data:image/jpeg;base64,'+item.thumb" alt="">
+                      </button>
+                    </template>
+                  </div>
+                  <div class="vs-hint" x-show="!$store.agent0StudioStore.refPickableLibrary.length">
+                    No matching library image yet.
+                  </div>
+                </div>
+              </template>
+
+              <!-- current references, with per-reference strength -->
+              <div class="vs-row" style="flex-wrap:wrap;gap:.4rem;margin-top:.35rem">
+                <template x-for="ref in $store.agent0StudioStore.styleRefs" :key="ref.id">
+                  <div class="vs-ref-card">
+                    <img :src="ref.dataUrl" alt="reference"
+                         :title="ref.label || 'reference'">
+                    <button class="vs-del" style="opacity:1" title="Remove reference"
+                            @click="$store.agent0StudioStore.removeStyleRef(ref.id)">×</button>
+                    <input type="range" min="0.1" max="1" step="0.05"
+                           :value="ref.strength"
+                           @input="$store.agent0StudioStore.setRefStrength(ref.id, $event.target.value)"
+                           title="How strongly this reference steers the result">
+                  </div>
+                </template>
+              </div>
+              <div class="vs-row" x-show="$store.agent0StudioStore.styleRefs.length" style="margin-top:.2rem">
+                <button type="button" class="vs-btn"
+                        @click="$store.agent0StudioStore.clearStyleRefs()">Clear references</button>
+                <button type="button" class="vs-btn"
+                        :disabled="!$store.agent0StudioStore.selection.length"
+                        @click="$store.agent0StudioStore.addRefsFromSelection()"
+                        title="Use every image selected in the library">Use selection</button>
+              </div>
+            <div class="vs-hint" style="margin-top:.35rem;text-align:center">
+              Ctrl+Enter generate &middot; Ctrl+Z undo &middot; Ctrl+F search &middot; Esc cancel
+            </div>
+            </div>
+            <button class="vs-btn vs-btn-primary" style="width:100%"
+                    :disabled="!$store.agent0StudioStore.canGenerate"
+                    @click="$store.agent0StudioStore.generate()"
+                    :title="$store.agent0StudioStore.runningJobs ? 'Start another image now - running renders keep going' : ''"
+                    x-text="$store.agent0StudioStore.runningJobs ? '+ ' + $store.agent0StudioStore.generateLabel : $store.agent0StudioStore.generateLabel"></button>
+            <div class="vs-row" style="margin-top:.3rem;gap:.25rem">
+              <button class="vs-btn" style="flex:1"
+                      :disabled="$store.agent0StudioStore.busy || !$store.agent0StudioStore.prompt.trim()"
+                      @click="$store.agent0StudioStore.makeVariations(4)"
+                      title="Same prompt, four fresh seeds - the fastest way to explore a look">4 variations</button>
+              <button class="vs-btn" style="flex:1"
+                      :disabled="$store.agent0StudioStore.busy || !$store.agent0StudioStore.prompt.trim()"
+                      @click="$store.agent0StudioStore.makeVariations(6)"
+                      title="Six variations in one go">6 variations</button>
+            </div>
+            <div class="vs-row" style="justify-content:center;margin-top:.3rem">
+              <span class="vs-cost" x-text="$store.agent0StudioStore.costLabel"></span>
+            </div>
+            <div class="vs-failures" x-show="$store.agent0StudioStore.lastFailures.length" style="display:none">
+              <div class="vs-failures-head">
+                <span x-text="$store.agent0StudioStore.lastFailures.length+' model(s) failed'"></span>
+                <span style="flex:1"></span>
+                <button class="vs-btn" @click="$store.agent0StudioStore.retryFailedModels()"
+                        :disabled="$store.agent0StudioStore.busy" title="Retry only the models that failed">Retry</button>
+              </div>
+              <template x-for="f in $store.agent0StudioStore.lastFailures" :key="f.model">
+                <div class="vs-failure-row">
+                  <strong x-text="f.model"></strong>
+                  <span class="vs-hint" x-text="f.error"></span>
+                </div>
+              </template>
+              <template x-if="!$store.agent0StudioStore.library.length">
+                <div class="vs-empty" style="grid-column:1/-1">
+                  <template x-if="$store.agent0StudioStore.libraryQuery">
+                    <div>
+                      <div x-text="'No images match “'+$store.agent0StudioStore.libraryQuery+'”'"></div>
+                      <button class="vs-btn" style="margin-top:.5rem"
+                              @click="$store.agent0StudioStore.clearLibraryQuery()">Clear search</button>
+                    </div>
+                  </template>
+                  <template x-if="!$store.agent0StudioStore.libraryQuery">
+                    <div>
+                      <template x-if="$store.agent0StudioStore.favoritesOnly">
+                        <div>No favourites yet - press the ☆ on any image to keep it here.</div>
+                      </template>
+                      <template x-if="!$store.agent0StudioStore.favoritesOnly">
+                        <div>Nothing here yet - generate an image or drop one on the canvas.</div>
+                      </template>
+                    </div>
+                  </template>
+                </div>
+              </template>
+            </div>
+          </div>
+
+        <!-- right workspace: spans both grid columns so the canvas and
+             library keep their full width under the two control columns -->
+        <div class="vs-panel vs-workspace">
+          <div class="vs-batch" x-show="$store.agent0StudioStore.hasBatch">
+            <div class="vs-row" style="margin-bottom:.3rem">
+              <span class="vs-label" style="margin:0"
+                    x-text="'Compare '+$store.agent0StudioStore.lastBatch.length+' results'"></span>
+              <span style="flex:1"></span>
+              <span class="vs-hint" x-text="($store.agent0StudioStore.stripPickedCount||0)+' ticked'"></span>
+              <button class="vs-btn vs-btn-primary"
+                      @click="$store.agent0StudioStore.keepStripPicks()"
+                      :disabled="!$store.agent0StudioStore.stripPickedCount"
+                      title="Keep the ticked images and trash the rest of this batch">Keep selected</button>
+              <button class="vs-btn"
+                      @click="$store.agent0StudioStore.deleteStripPicks()"
+                      :disabled="!$store.agent0StudioStore.stripPickedCount"
+                      title="Move the ticked images to the trash">Delete selected</button>
+              <button class="vs-btn"
+                      @click="$store.agent0StudioStore.openCompareForBatch($store.agent0StudioStore.lastBatch, ($store.agent0StudioStore.lastBatch[0] && $store.agent0StudioStore.lastBatch[0].prompt) || $store.agent0StudioStore.prompt)"
+                      title="Open the full-size comparison for this batch">Compare all</button>
+              <button class="vs-btn" @click="$store.agent0StudioStore.clearBatch()">Clear</button>
+            </div>
+            <div class="vs-batch-grid">
+              <template x-for="item in $store.agent0StudioStore.lastBatch" :key="item.id">
+                <div class="vs-batch-item"
+                     :class="$store.agent0StudioStore.isComparePicked(item.id) && 'vs-batch-picked'"
+                     :title="item.model">
+                  <input type="checkbox" class="vs-batch-pick"
+                         :checked="$store.agent0StudioStore.isComparePicked(item.id)"
+                         @click.stop="$store.agent0StudioStore.toggleComparePick(item.id)"
+                         title="Tick to keep or delete in bulk">
+                  <img :src="item.url" :alt="item.model"
+                       @click="$store.agent0StudioStore.loadBatchItem(item)">
+                  <span class="vs-batch-model" x-text="item.model"></span>
+                </div>
+              </template>
+            </div>
+          </div>
+
+          <div class="vs-row">
+            <div class="vs-zoom" x-show="$store.agent0StudioStore.image">
+              <button class="vs-btn vs-nav-btn" @click="$store.agent0StudioStore.prevImage()"
+                      :disabled="!$store.agent0StudioStore.canNavPrev"
+                      title="Previous image (Left arrow)">&larr;</button>
+              <span class="vs-nav-pos" x-show="$store.agent0StudioStore.navPosition"
+                    x-text="$store.agent0StudioStore.navPosition"></span>
+              <button class="vs-btn vs-nav-btn" @click="$store.agent0StudioStore.nextImage()"
+                      :disabled="!$store.agent0StudioStore.canNavNext"
+                      title="Next image (Right arrow)">&rarr;</button>
+              <button class="vs-btn vs-zoom-btn" @click="$store.agent0StudioStore.zoomOut()"
+                      :disabled="!$store.agent0StudioStore.canZoomOut" title="Zoom out">&minus;</button>
+              <button class="vs-btn vs-zoom-label" @click="$store.agent0StudioStore.zoomReset()"
+                      title="Reset zoom" x-text="$store.agent0StudioStore.zoomPercent + '%'"></button>
+              <button class="vs-btn vs-zoom-btn" @click="$store.agent0StudioStore.zoomIn()"
+                      :disabled="!$store.agent0StudioStore.canZoomIn" title="Zoom in">+</button>
+              <button class="vs-btn" @click="$store.agent0StudioStore.zoomToActualSize()"
+                      title="View at 100% (actual pixels)">1:1</button>
+              <button class="vs-btn" @click="$store.agent0StudioStore.openFullView()"
+                      :disabled="!$store.agent0StudioStore.image" title="View full size">Full size</button>
+            </div>
+            <div class="vs-abbar" x-show="$store.agent0StudioStore.compareMode" style="display:none">
+              <div class="vs-ab-collapsed" x-show="!$store.agent0StudioStore.abPickerOpen" style="flex:0 0 100%">
+                <button type="button" class="vs-btn" @click="$store.agent0StudioStore.abOpenPicker('before')">Change A</button>
+                <button type="button" class="vs-btn" @click="$store.agent0StudioStore.abOpenPicker('after')">Change B</button>
+                <span class="vs-hint" x-text="((($store.agent0StudioStore.compareBefore||{}).label||'A')).slice(0,30) + '  →  ' + ((($store.agent0StudioStore.compareAfter||{}).label||'B')).slice(0,30)"></span>
+              </div>
+              <span x-show="$store.agent0StudioStore.abPickerOpen" class="vs-label" style="flex:0 0 100%;margin:0">Pick by thumbnail</span>
+              <div x-show="$store.agent0StudioStore.abPickerOpen" class="vs-ab-targets" style="flex:0 0 100%">
+                <button type="button" class="vs-btn"
+                        :class="$store.agent0StudioStore.abTarget==='before' && 'vs-btn-primary'"
+                        @click="$store.agent0StudioStore.setAbTarget('before')">Picking A · Before</button>
+                <button type="button" class="vs-btn"
+                        :class="$store.agent0StudioStore.abTarget==='after' && 'vs-btn-primary'"
+                        @click="$store.agent0StudioStore.setAbTarget('after')">Picking B · After</button>
+                <span class="vs-hint"
+                      x-text="(($store.agent0StudioStore.compareBefore||{}).id ? 'A set' : 'A empty') + ' · ' + (($store.agent0StudioStore.compareAfter||{}).id ? 'B set' : 'B empty')"></span>
+              </div>
+              <div x-show="$store.agent0StudioStore.abPickerOpen" class="vs-ab-thumbs" style="flex:0 0 100%">
+                <template x-for="c in $store.agent0StudioStore.compareChoices" :key="'ab'+c.id">
+                  <button type="button" class="vs-ab-thumb"
+                          :data-mark="c.id===($store.agent0StudioStore.compareBefore||{}).id ? 'A' : (c.id===($store.agent0StudioStore.compareAfter||{}).id ? 'B' : '')"
+                          :title="c.label"
+                          :aria-label="c.label"
+                          @click="$store.agent0StudioStore.abPickChoice(c)">
+                    <img :src="$store.agent0StudioStore.compareThumb(c)" alt="" loading="lazy" decoding="async">
+                    <b x-text="c.id===($store.agent0StudioStore.compareBefore||{}).id ? 'A' : (c.id===($store.agent0StudioStore.compareAfter||{}).id ? 'B' : '')"></b>
+                  </button>
+                </template>
+              </div>
+              <button class="vs-btn" @click="$store.agent0StudioStore.swapCompareSides()"
+                      title="Swap the before and after sides">&harr;</button>
+              <button class="vs-btn" :disabled="!$store.agent0StudioStore.image"
+                      @click="$store.agent0StudioStore.setCompareSide('before')"
+                      title="Use the image on the canvas as the before side">Canvas &rarr; before</button>
+              <button class="vs-btn" :disabled="!$store.agent0StudioStore.image"
+                      @click="$store.agent0StudioStore.setCompareSide('after')"
+                      title="Use the image on the canvas as the after side">Canvas &rarr; after</button>
+              <template x-if="$store.agent0StudioStore.compareReady">
+                <div style="flex:0 0 100%" x-show="!$store.agent0StudioStore.image">
+                  <div class="vs-ab-stage" @pointerdown="$store.agent0StudioStore.startCompareDragIn($el, $event)">
+                    <div class="vs-compare-layer vs-compare-layer-after">
+                      <img :src="$store.agent0StudioStore.compareAfterUrl" alt="B after">
+                    </div>
+                    <div class="vs-compare-layer vs-compare-layer-before"
+                         :style="`clip-path:inset(0 ${100-$store.agent0StudioStore.comparePos}% 0 0)`">
+                      <img :src="$store.agent0StudioStore.compareBeforeUrl" alt="A before">
+                    </div>
+                    <span class="vs-compare-tag vs-compare-tag-before">A · BEFORE</span>
+                    <span class="vs-compare-tag vs-compare-tag-after">B · AFTER</span>
+                    <div class="vs-compare-divider" :style="`left:${$store.agent0StudioStore.comparePos}%`"></div>
+                  </div>
+                </div>
+              </template>
+              <button class="vs-btn" @click="$store.agent0StudioStore.clearCompareSides()">Close</button>
+            </div>
+            <span style="flex:1"></span>
+            <button class="vs-btn" @click="$store.agent0StudioStore.openPanel('media')" :class="$store.agent0StudioStore.panel==='media' && 'active'">Media</button>
+            <button class="vs-btn" @click="$store.agent0StudioStore.openPanel('timeline')" :class="$store.agent0StudioStore.panel==='timeline' && 'active'">Timeline</button>
+            <button class="vs-btn" @click="$store.agent0StudioStore.panel='tools'" :class="$store.agent0StudioStore.panel==='tools' && 'active'">Tools</button>
+            <button class="vs-btn" @click="$store.agent0StudioStore.undo()" :disabled="!$store.agent0StudioStore.canUndo" title="Undo">↶</button>
+            <button class="vs-btn" @click="$store.agent0StudioStore.redo()" :disabled="!$store.agent0StudioStore.canRedo" title="Redo">↷</button>
+            <button class="vs-btn" @click="$store.agent0StudioStore.toggleCompare()"
+                    :disabled="!$store.agent0StudioStore.image && $store.agent0StudioStore.compareChoices.length < 2"
+                    :class="$store.agent0StudioStore.compareMode && 'vs-btn-primary'"
+                    title="Compare two images: opens a bar where you pick the BEFORE and the AFTER">A/B</button>
+            <span style="flex:1"></span>
+            <label class="vs-btn" style="cursor:pointer">Upload<input type="file" accept="image/*" style="display:none" @change="$store.agent0StudioStore.uploadImage($event)"></label>
+            <button class="vs-btn" @click="$store.agent0StudioStore.showInfo($store.agent0StudioStore.currentAsset)"
+                    :disabled="!$store.agent0StudioStore.currentAsset" title="Details about this image">Info</button>
+            <button class="vs-btn" @click="$store.agent0StudioStore.downloadImage()" :disabled="!$store.agent0StudioStore.image">Download</button>
+            <select class="vs-select" style="width:auto" :disabled="!$store.agent0StudioStore.image"
+                    @change="$store.agent0StudioStore.exportAssetPreset(null, $event.target.value); $event.target.value='web'"
+                    title="Export the canvas image for a specific use">
+              <option value="web">Export: Web</option>
+              <option value="instagram">Export: Instagram</option>
+              <option value="print">Export: Print</option>
+              <option value="transparent">Export: Transparent</option>
+              <option value="original">Export: Original</option>
+            </select>
+          </div>
+
+          <!-- canvas -->
+          <div class="vs-canvas-wrap" :class="$store.agent0StudioStore.dragActive && 'vs-drop-active'"
+               @dragover="$store.agent0StudioStore.onDragOver($event)"
+               @dragleave="$store.agent0StudioStore.onDragLeave()"
+               @drop="$store.agent0StudioStore.onDrop($event)">
+            <template x-if="!$store.agent0StudioStore.image">
+              <div class="vs-empty" style="width:100%">
+                <div>Write a prompt and press Generate image, or drop an image here to edit.</div>
+                <div class="vs-starters">
+                  <div class="vs-label" style="text-align:left">Starter templates <span class="vs-hint">(also under Templates ▾ above) · fill the [bracketed] parts</span></div>
+                  <div class="vs-starter-grid">
+                    <template x-for="tpl in $store.agent0StudioStore.starters" :key="tpl.label">
+                      <button type="button" class="vs-starter"
+                              @click="$store.agent0StudioStore.applyStarter(tpl)"
+                              :title="tpl.prompt"
+                              x-text="tpl.label"></button>
+                    </template>
+                  </div>
+                </div>
+              </div>
+            </template>
+            <div x-show="$store.agent0StudioStore.image"><div class="vs-canvas-stack" :class="($store.agent0StudioStore.compareMode && $store.agent0StudioStore.compareReady) && 'vs-comparing'" :style="`transform:scale(${$store.agent0StudioStore.zoom});transform-origin:top center`">
+              <img :src="$store.agent0StudioStore.image" alt="canvas" loading="eager" decoding="async" :style="`filter:${$store.agent0StudioStore.adjustPreviewFilter}`" @load="(() => { const i=$event.target; $store.agent0StudioStore.imageWidth=i.naturalWidth||0; $store.agent0StudioStore.imageHeight=i.naturalHeight||0; })()">
+              <template x-if="$store.agent0StudioStore.compareMode && $store.agent0StudioStore.compareReady">
+                <div class="vs-compare">
+                  <div class="vs-compare-layer vs-compare-layer-after">
+                    <img :src="$store.agent0StudioStore.compareAfterUrl" class="vs-compare-after" alt="after">
+                  </div>
+                  <div class="vs-compare-layer vs-compare-layer-before"
+                       :style="`clip-path:inset(0 ${100-$store.agent0StudioStore.comparePos}% 0 0)`">
+                    <img :src="$store.agent0StudioStore.compareBeforeUrl" class="vs-compare-before" alt="before">
+                  </div>
+                  <span class="vs-compare-tag vs-compare-tag-before">BEFORE</span>
+                  <span class="vs-compare-tag vs-compare-tag-after">AFTER</span>
+                  <div class="vs-compare-divider" :style="`left:${$store.agent0StudioStore.comparePos}%`"
+                       @pointerdown="$store.agent0StudioStore.startCompareDrag($event)"></div>
+                </div>
+              </template>
+              <!-- draggable text -->
+              <!-- x-show lives on a wrapper: a :style string binding on the same
+                   element rewrites the style attribute and clobbers the
+                   display:none that x-show sets. -->
+              <div x-show="$store.agent0StudioStore.textEdit">
+                <div class="vs-text-overlay"
+                     :style="`left:${$store.agent0StudioStore.text.x*100}%;top:${$store.agent0StudioStore.text.y*100}%;font-size:${$store.agent0StudioStore.textFontPx}px;color:${$store.agent0StudioStore.text.color};font-family:${$store.agent0StudioStore.textPreviewFontFamily};text-align:${$store.agent0StudioStore.text.align||'left'};transform:${$store.agent0StudioStore.textAnchorTransform};`"
+                     @pointerdown="$store.agent0StudioStore.startTextDrag($event)"
+                     x-text="$store.agent0StudioStore.text.value || 'Your text'"></div>
+              </div>
+
+              <!-- interactive crop -->
+              <div class="vs-crop-overlay" x-show="$store.agent0StudioStore.cropMode">
+                <div class="vs-crop-shade" :style="`left:0;top:0;right:0;height:${$store.agent0StudioStore.cropRect.y*100}%;`"></div>
+                <div class="vs-crop-shade" :style="`left:0;top:${($store.agent0StudioStore.cropRect.y+$store.agent0StudioStore.cropRect.h)*100}%;right:0;bottom:0;`"></div>
+                <div class="vs-crop-shade" :style="`left:0;top:${$store.agent0StudioStore.cropRect.y*100}%;width:${$store.agent0StudioStore.cropRect.x*100}%;height:${$store.agent0StudioStore.cropRect.h*100}%;`"></div>
+                <div class="vs-crop-shade" :style="`left:${($store.agent0StudioStore.cropRect.x+$store.agent0StudioStore.cropRect.w)*100}%;top:${$store.agent0StudioStore.cropRect.y*100}%;right:0;height:${$store.agent0StudioStore.cropRect.h*100}%;`"></div>
+                <div class="vs-crop-box"
+                     :style="`left:${$store.agent0StudioStore.cropRect.x*100}%;top:${$store.agent0StudioStore.cropRect.y*100}%;width:${$store.agent0StudioStore.cropRect.w*100}%;height:${$store.agent0StudioStore.cropRect.h*100}%;`"
+                     @pointerdown="$store.agent0StudioStore.startCropDrag($event,'move')">
+                  <template x-for="dir in ['nw','n','ne','e','se','s','sw','w']" :key="dir">
+                    <div class="vs-crop-handle" :class="dir" @pointerdown.stop="$store.agent0StudioStore.startCropDrag($event, dir)"></div>
+                  </template>
+                </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- TIMELINE -->
+          <div class="vs-card" x-show="$store.agent0StudioStore.panel==='timeline'">
+            <div class="vs-row" style="margin-bottom:.5rem">
+              <strong style="font-size:.85rem">Timeline</strong>
+              <span class="vs-hint" x-text="$store.agent0StudioStore.timelineItems.length+' events'"></span>
+              <span style="flex:1"></span>
+              <button class="vs-btn" @click="$store.agent0StudioStore.loadTimeline()">Refresh</button>
+            </div>
+            <div class="vs-timeline">
+              <template x-for="ev in $store.agent0StudioStore.timelineItems" :key="ev.id">
+                <div class="vs-timeline-row" @click="$store.agent0StudioStore.openTimelineItem(ev)">
+                  <div class="vs-timeline-thumb">
+                    <template x-if="ev.thumb">
+                      <img :src="'data:image/jpeg;base64,'+ev.thumb" alt="event">
+                    </template>
+                  </div>
+                  <div class="vs-timeline-body">
+                    <div class="vs-timeline-op">
+                      <span x-text="ev.op"></span>
+                      <template x-if="ev.model"><span class="vs-badge" x-text="ev.model"></span></template>
+                      <template x-if="ev.parent"><span class="vs-badge" title="derived from an earlier image">branch</span></template>
+                    </div>
+                    <div class="vs-hint" x-text="ev.prompt || '(no prompt)'"></div>
+                    <div class="vs-hint" x-text="new Date((ev.created||0)*1000).toLocaleString()"></div>
+                  </div>
+                </div>
+              </template>
+              <template x-if="!$store.agent0StudioStore.timelineItems.length">
+                <div class="vs-empty">No activity yet.</div>
+              </template>
+            </div>
+          </div>
+
+            <div class="vs-trash" x-show="$store.agent0StudioStore.trashOpen" style="display:none">
+              <div class="vs-row" style="margin-bottom:.35rem">
+                <strong style="font-size:.8rem">Trash</strong>
+                <span class="vs-hint" x-text="$store.agent0StudioStore.trashItems.length+' item(s)'"></span>
+                <span style="flex:1"></span>
+                <button class="vs-btn" @click="$store.agent0StudioStore.emptyTrash()"
+                        :disabled="!$store.agent0StudioStore.trashItems.length">Empty trash</button>
+              </div>
+              <template x-if="!$store.agent0StudioStore.trashItems.length">
+                <div class="vs-empty">The trash is empty.</div>
+              </template>
+              <div class="vs-trash-grid">
+                <template x-for="it in $store.agent0StudioStore.trashItems" :key="it.id">
+                  <div class="vs-trash-item">
+                    <template x-if="it.thumb">
+                      <img :src="'data:image/jpeg;base64,'+it.thumb" :alt="it.label">
+                    </template>
+                    <div class="vs-trash-label" x-text="it.label"></div>
+                    <div class="vs-row" style="gap:.2rem">
+                      <button class="vs-btn" style="flex:1" @click="$store.agent0StudioStore.restoreFromTrash(it)">Restore</button>
+                      <button class="vs-btn" style="flex:1" @click="$store.agent0StudioStore.purgeFromTrash(it)">Delete</button>
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </div>
+          <!-- MEDIA / library -->
+          <div class="vs-card" x-show="$store.agent0StudioStore.panel==='media'">
+            <div class="vs-row" style="margin-bottom:.5rem">
+              <strong style="font-size:.85rem">Library</strong>
+              <span class="vs-hint" x-text="$store.agent0StudioStore.libraryTotal+' images'"></span>
+              <span style="flex:1"></span>
+              <button class="vs-btn" @click="$store.agent0StudioStore.libraryPage_(-1)" :disabled="$store.agent0StudioStore.libraryPage<=1">Prev</button>
+              <span class="vs-hint" x-text="$store.agent0StudioStore.libraryPage+' / '+$store.agent0StudioStore.libraryPages"></span>
+              <button class="vs-btn" @click="$store.agent0StudioStore.libraryPage_(1)" :disabled="$store.agent0StudioStore.libraryPage>=$store.agent0StudioStore.libraryPages">Next</button>
+            </div>
+            <div class="vs-row" style="margin-bottom:.4rem">
+              <button class="vs-btn" @click="$store.agent0StudioStore.selectPage()"
+                      :disabled="!$store.agent0StudioStore.library.length" title="Select every image on this page">Select page</button>
+              <button class="vs-btn" :class="$store.agent0StudioStore.trashOpen && 'vs-btn-primary'"
+                      @click="$store.agent0StudioStore.toggleTrashView()"
+                      x-text="'Trash ('+($store.agent0StudioStore.trashCount || 0)+')'"></button>
+              <button class="vs-btn" x-show="$store.agent0StudioStore.duplicateCount" style="display:none"
+                      @click="$store.agent0StudioStore.trashDuplicates()"
+                      :title="'Keep the newest of each group and trash the rest'"
+                      x-text="'Clean duplicates ('+($store.agent0StudioStore.duplicateCount || 0)+')'"></button>
+            </div>
+            <div class="vs-batchbar" x-show="$store.agent0StudioStore.selectedCount" style="display:none">
+              <span x-text="$store.agent0StudioStore.selectedCount+' selected'"></span>
+              <button class="vs-btn" @click="$store.agent0StudioStore.batchVerb('favorite',{value:true})">Favourite</button>
+              <button class="vs-btn" @click="$store.agent0StudioStore.openCompare()"
+                      :disabled="!$store.agent0StudioStore.canCompareSelection"
+                      :title="$store.agent0StudioStore.canCompareSelection ? 'View the two selected images side by side' : 'Select exactly two images'">Compare 2</button>
+              <div style="display:flex;gap:.2rem;align-items:center;flex-wrap:wrap;min-width:0">
+                <button class="vs-btn" @click="$store.agent0StudioStore.makeContactSheet()"
+                        title="One labelled PNG sheet of everything selected - fastest way to compare a multi-model run">Sheet</button>
+                <select class="vs-select" style="width:auto"
+                        @change="$store.agent0StudioStore.batchExport($event.target.value); $event.target.value='web'"
+                        title="Download every selected image in this format">
+                  <option value="web">Sel: Web</option>
+                  <option value="instagram">Sel: Instagram</option>
+                  <option value="print">Sel: Print</option>
+                  <option value="original">Sel: Original</option>
+                </select>
+              </div>
+              <select class="vs-select" style="width:auto"
+                      @change="$store.agent0StudioStore.batchProject($event.target.value); $event.target.value=''"
+                      title="File every selected image into a project">
+                <option value="">File into project…</option>
+                <template x-for="p in $store.agent0StudioStore.projects" :key="p.id">
+                  <option :value="p.id" x-text="p.name"></option>
+                </template>
+                <option value="__new__">+ New project…</option>
+              </select>
+              <select class="vs-select" style="width:auto"
+                      @change="$store.agent0StudioStore.batchFolder($event.target.value); $event.target.value='__pick__'"
+                      title="Move every selected image into a folder">
+                <option value="__pick__">Move to folder…</option>
+                <option value="">Root (no folder)</option>
+                <template x-for="f in $store.agent0StudioStore.folderOptions.filter(n => n)" :key="f">
+                  <option :value="f" x-text="f"></option>
+                </template>
+                <option value="__new__">+ New folder…</option>
+              </select>
+              <button class="vs-btn" @click="$store.agent0StudioStore.batchVerb('trash')">Trash</button>
+              <button class="vs-btn" @click="$store.agent0StudioStore.clearSelection()">Clear</button>
+            </div>
+            <div class="vs-row" style="margin-bottom:.4rem">
+              <input class="vs-input vs-search" type="search"
+                     placeholder="Search prompts, models, operations…"
+                     :value="$store.agent0StudioStore.libraryQuery"
+                     @input.debounce.300ms="$store.agent0StudioStore.setLibraryQuery($event.target.value)">
+              <button class="vs-btn" x-show="$store.agent0StudioStore.libraryQuery"
+                      @click="$store.agent0StudioStore.clearLibraryQuery()" title="Clear search">×</button>
+            </div>
+            <div class="vs-name-editor" x-show="$store.agent0StudioStore.confirmOpen" style="display:none">
+              <span class="vs-hint" style="flex:1 1 12rem;min-width:0"
+                    x-text="$store.agent0StudioStore.confirmMessage"></span>
+              <button type="button" class="vs-btn vs-btn-primary"
+                      @click="$store.agent0StudioStore.runConfirm()">Yes</button>
+              <button type="button" class="vs-btn"
+                      @click="$store.agent0StudioStore.cancelConfirm()">Cancel</button>
+            </div>
+            <div class="vs-name-editor" x-show="$store.agent0StudioStore.nameEditorOpen" style="display:none">
+              <span class="vs-label" style="margin:0"
+                    x-text="($store.agent0StudioStore.nameMode==='delete' ? 'Delete ' : ($store.agent0StudioStore.nameMode==='rename' ? 'Rename ' : 'New ')) + $store.agent0StudioStore.nameKind + ($store.agent0StudioStore.nameMode==='delete' ? ' \u201c' + (($store.agent0StudioStore.nameKind==='project' ? (($store.agent0StudioStore.projects||[]).find(p=>p.id===$store.agent0StudioStore.project)||{}).name : $store.agent0StudioStore.folder) || '') + '\u201d' : '')"></span>
+              <template x-if="$store.agent0StudioStore.nameMode!=='delete'">
+                <input class="vs-input" style="flex:1 1 9rem;min-width:0" type="text"
+                       x-model="$store.agent0StudioStore.nameValue"
+                       :placeholder="$store.agent0StudioStore.nameKind==='project' ? 'Project name' : 'Folder name'"
+                       @keydown.enter.prevent="$store.agent0StudioStore.submitNameEditor()"
+                       @keydown.escape.prevent="$store.agent0StudioStore.cancelNameEditor()">
+              </template>
+              <button type="button" class="vs-btn vs-btn-primary"
+                      @click="$store.agent0StudioStore.submitNameEditor()"
+                      x-text="$store.agent0StudioStore.nameMode==='delete' ? 'Delete' : 'Save'"></button>
+              <button type="button" class="vs-btn"
+                      @click="$store.agent0StudioStore.cancelNameEditor()">Cancel</button>
+            </div>
+            <div class="vs-row" style="margin-bottom:.4rem;flex-wrap:wrap;align-items:center">
+              <span class="vs-label" style="margin:0;flex:0 0 4.4rem;width:4.4rem">Project</span>
+              <select class="vs-select" style="width:140px;min-width:140px;max-width:140px"
+                      :value="$store.agent0StudioStore.project"
+                      @change="$store.agent0StudioStore.setProjectFilter($event.target.value)">
+                <option value="">All projects</option>
+                <template x-for="p in $store.agent0StudioStore.projects" :key="p.id">
+                  <option :value="p.id" x-text="p.name + ' (' + (p.count||0) + ')'"></option>
+                </template>
+              </select>
+              <button class="vs-btn" style="width:6.8rem;min-width:6.8rem;max-width:6.8rem;text-align:center;white-space:nowrap" @click="$store.agent0StudioStore.openNameEditor('project','create')" title="Create a project">+ Project</button>
+              <button class="vs-btn" style="width:5.2rem;min-width:5.2rem;max-width:5.2rem;text-align:center" @click="$store.agent0StudioStore.openNameEditor('project','rename')"
+                      :disabled="!$store.agent0StudioStore.project" title="Rename the selected project">Rename</button>
+              <button class="vs-btn" style="width:5.2rem;min-width:5.2rem;max-width:5.2rem;text-align:center" @click="$store.agent0StudioStore.openNameEditor('project','delete')"
+                      :disabled="!$store.agent0StudioStore.project" title="Delete the project, keeping its images">Delete</button>
+            </div>
+            <div class="vs-row" style="margin-bottom:.45rem;flex-wrap:wrap;align-items:center">
+              <span class="vs-label" style="margin:0;flex:0 0 4.4rem;width:4.4rem">Folder</span>
+              <select class="vs-select" style="width:140px;min-width:140px;max-width:140px"
+                      :value="$store.agent0StudioStore.folder || '__all__'"
+                      @change="$store.agent0StudioStore.setFolder($event.target.value)">
+                <template x-for="f in $store.agent0StudioStore.folderOptions" :key="f">
+                  <option :value="f || '__all__'" x-text="f ? f : 'All images'"></option>
+                </template>
+              </select>
+              <button class="vs-btn" style="width:6.8rem;min-width:6.8rem;max-width:6.8rem;text-align:center;white-space:nowrap" @click="$store.agent0StudioStore.openNameEditor('folder','create')" title="New folder">+ Folder</button>
+              <button class="vs-btn" style="width:5.2rem;min-width:5.2rem;max-width:5.2rem;text-align:center" @click="$store.agent0StudioStore.openNameEditor('folder','rename')"
+                      :disabled="!$store.agent0StudioStore.folder" title="Rename this folder">Rename</button>
+              <button class="vs-btn" style="width:5.2rem;min-width:5.2rem;max-width:5.2rem;text-align:center" @click="$store.agent0StudioStore.openNameEditor('folder','delete')"
+                      :disabled="!$store.agent0StudioStore.folder" title="Delete the folder, keeping its images">Delete</button>
+              <button class="vs-btn" :class="$store.agent0StudioStore.favoritesOnly && 'vs-btn-primary'"
+                      @click="$store.agent0StudioStore.toggleFavoritesOnly()" title="Show favourites only">★ Favourites</button>
+              <select class="vs-select" style="width:auto" :value="$store.agent0StudioStore.sortOrder"
+                      @change="$store.agent0StudioStore.setSortOrder($event.target.value)">
+                <option value="newest">Newest</option>
+                <option value="oldest">Oldest</option>
+                <option value="model">By model</option>
+              </select>
+            </div>
+            <div class="vs-grid" data-lib-grid="1">
+              <template x-for="item in $store.agent0StudioStore.library" :key="item.id">
+                <div class="vs-thumb" :data-id="item.id" :class="$store.agent0StudioStore.isSelected(item.id) && 'vs-thumb-picked'"
+                     @click="$store.agent0StudioStore.thumbClick(item, $event)" :title="item.label || item.prompt || item.op">
+                  <template x-if="(item.dupes || 1) > 1">
+                    <span class="vs-dupe" x-text="'×'+(item.dupes)" title="Other copies of this image exist"></span>
+                  </template>
+                  <input type="checkbox" class="vs-pick"
+                         :checked="$store.agent0StudioStore.isSelected(item.id)"
+                         @click.stop="$store.agent0StudioStore.toggleSelect(item)"
+                         title="Select for batch actions">
+                  <img draggable="false" :src="'data:image/jpeg;base64,'+item.thumb" :alt="item.label || item.prompt || item.id">
+                  <button class="vs-info" @click.stop="$store.agent0StudioStore.showInfo(item)"
+                          title="Image details" aria-label="Image details">i</button>
+                  <button class="vs-fav" :class="item.favorite && 'is-fav'"
+                          @click.stop="$store.agent0StudioStore.toggleFavorite(item)"
+                          :title="item.favorite ? 'Remove favourite' : 'Mark as favourite'"
+                          x-text="item.favorite ? '★' : '☆'"></button>
+                  <button class="vs-del" @click.stop="$store.agent0StudioStore.deleteAsset(item)">×</button>
+                </div>
+              </template>
+            </div>
+          </div>
+
+          <!-- TOOLS -->
+          <div class="vs-card vs-panel" x-show="$store.agent0StudioStore.panel==='tools'">
+            <div>
+              <label class="vs-label">Remove background (AI segmentation)</label>
+              <div class="vs-row">
+                <select class="vs-select" style="flex:1;min-width:150px" x-model="$store.agent0StudioStore.bgModel">
+                  <option value="isnet-general-use">ISNet — general (best)</option>
+                  <option value="u2net">U²-Net — general (fast)</option>
+                  <option value="u2netp">U²-Net-P — lightest</option>
+                  <option value="u2net_human_seg">U²-Net — people</option>
+                  <option value="silueta">Silueta — compact</option>
+                </select>
+                <label class="vs-row" style="gap:.3rem;font-size:.76rem"><input type="checkbox" x-model="$store.agent0StudioStore.bgRefine"> Refine edges</label>
+                <button class="vs-btn vs-btn-primary" @click="$store.agent0StudioStore.removeBackground()" :disabled="$store.agent0StudioStore.busy">Remove background</button>
+              </div>
+              <div class="vs-hint">Runs a real saliency model on your machine (rembg / ONNX), so it handles photos, hair and gradients. First use of a model downloads its weights once. If AI is unavailable it falls back to flood fill.</div>
+              <div class="vs-row" x-show="$store.agent0StudioStore.bgEngine==='flood'">
+                <div class="vs-slider" style="flex:1"><span>Tolerance</span><input type="range" min="4" max="120" x-model.number="$store.agent0StudioStore.bgTolerance"><span x-text="$store.agent0StudioStore.bgTolerance"></span></div>
+                <div class="vs-slider" style="flex:1"><span>Feather</span><input type="range" min="0" max="12" step="0.5" x-model.number="$store.agent0StudioStore.bgFeather"><span x-text="$store.agent0StudioStore.bgFeather"></span></div>
+              </div>
+            </div>
+            <hr style="border-color:#ffffff1a;margin:.2rem 0">
+            <div>
+              <label class="vs-label">Upscale</label>
+              <div class="vs-row">
+                <select class="vs-select" style="width:110px" x-model.number="$store.agent0StudioStore.upscaleFactor">
+                  <option :value="1.5">1.5x</option><option :value="2">2x</option><option :value="3">3x</option><option :value="4">4x</option>
+                </select>
+                <label class="vs-row" style="gap:.3rem;font-size:.76rem"><input type="checkbox" x-model="$store.agent0StudioStore.upscaleEnhance"> Add detail</label>
+                <button class="vs-btn vs-btn-primary" @click="$store.agent0StudioStore.upscale()" :disabled="$store.agent0StudioStore.busy">Upscale</button>
+              </div>
+            </div>
+            <hr style="border-color:#ffffff1a;margin:.2rem 0">
+            <div>
+              <label class="vs-label">Adjust</label>
+              <div class="vs-slider"><span>Brightness</span><input type="range" min="0.2" max="2" step="0.02" x-model.number="$store.agent0StudioStore.brightness"><span x-text="$store.agent0StudioStore.brightness.toFixed(2)"></span></div>
+              <div class="vs-slider"><span>Contrast</span><input type="range" min="0.2" max="2" step="0.02" x-model.number="$store.agent0StudioStore.contrast"><span x-text="$store.agent0StudioStore.contrast.toFixed(2)"></span></div>
+              <div class="vs-slider"><span>Saturation</span><input type="range" min="0" max="2" step="0.02" x-model.number="$store.agent0StudioStore.saturation"><span x-text="$store.agent0StudioStore.saturation.toFixed(2)"></span></div>
+              <div class="vs-slider"><span>Sharpness</span><input type="range" min="0" max="3" step="0.05" x-model.number="$store.agent0StudioStore.sharpness"><span x-text="$store.agent0StudioStore.sharpness.toFixed(2)"></span></div>
+              <div class="vs-slider"><span>Blur</span><input type="range" min="0" max="12" step="0.2" x-model.number="$store.agent0StudioStore.blur"><span x-text="$store.agent0StudioStore.blur"></span></div>
+              <div class="vs-slider"><span>Warmth</span><input type="range" min="-1" max="1" step="0.05" x-model.number="$store.agent0StudioStore.warmth"><span x-text="$store.agent0StudioStore.warmth.toFixed(2)"></span></div>
+              <div class="vs-row" style="margin-top:.35rem">
+                <button class="vs-btn vs-btn-primary" @click="$store.agent0StudioStore.applyAdjust()"
+                        :disabled="$store.agent0StudioStore.busy || $store.agent0StudioStore.adjustIsDefault">Apply adjust</button>
+                <button class="vs-btn" @click="$store.agent0StudioStore.resetAdjust()">Reset sliders</button>
+                <button class="vs-btn" @click="$store.agent0StudioStore.restoreAdjustBase()"
+                        :disabled="$store.agent0StudioStore.busy">Restore original</button>
+              </div>
+              <div class="vs-hint">Sliders always apply to the original image, so moving one back to its default restores those pixels exactly. The canvas previews brightness, contrast, saturation and blur live; sharpness and warmth apply on commit.</div>
+            </div>
+            <hr style="border-color:#ffffff1a;margin:.2rem 0">
+            <div class="vs-row">
+              <div style="flex:1"><label class="vs-label">Rotate</label>
+                <div class="vs-row"><input class="vs-input" style="width:70px" type="number" x-model.number="$store.agent0StudioStore.rotateDeg"><button class="vs-btn" @click="$store.agent0StudioStore.rotate()">Rotate</button></div>
+              </div>
+              <div><label class="vs-label">Flip</label><div class="vs-row"><button class="vs-btn" @click="$store.agent0StudioStore.flip('h')">Horizontal</button><button class="vs-btn" @click="$store.agent0StudioStore.flip('v')">Vertical</button></div></div>
+            </div>
+            <div class="vs-row">
+              <div style="flex:1"><label class="vs-label">Resize (px)</label>
+                <div class="vs-row"><input class="vs-input" style="width:80px" type="number" x-model.number="$store.agent0StudioStore.resizeWidth"><span>×</span><input class="vs-input" style="width:80px" type="number" x-model.number="$store.agent0StudioStore.resizeHeight"><button class="vs-btn" @click="$store.agent0StudioStore.applyResize()">Resize</button></div>
+              </div>
+            </div>
+            <div class="vs-row">
+              <button class="vs-btn" :class="$store.agent0StudioStore.textEdit && 'vs-btn-primary'"
+                      @click="$store.agent0StudioStore.toggleText()">Add text on image</button>
+              <button class="vs-btn" :class="$store.agent0StudioStore.cropMode && 'vs-btn-primary'"
+                      @click="$store.agent0StudioStore.toggleCrop()">Crop image</button>
+            </div>
+
+            <div class="vs-panel" x-show="$store.agent0StudioStore.textEdit">
+              <label class="vs-label">Text <span class="vs-hint">(Enter for a new line)</span></label>
+              <textarea class="vs-prompt" style="min-height:64px" x-model="$store.agent0StudioStore.text.value"
+                        placeholder="Type text, then drag it on the image"></textarea>
+              <div class="vs-row" style="margin-top:.3rem">
+                <span class="vs-label" style="margin:0">Align</span>
+                <template x-for="opt in ['left','center','right']" :key="opt">
+                  <button type="button" class="vs-btn"
+                          :class="($store.agent0StudioStore.text.align||'left')===opt && 'vs-btn-primary'"
+                          @click="$store.agent0StudioStore.setTextAlign(opt)"
+                          :title="'Align '+opt"
+                          x-text="opt==='left' ? '←' : (opt==='center' ? '↔' : '→')"></button>
+                </template>
+                <span class="vs-hint">aligns every line against the dragged point</span>
+              </div>
+              <div class="vs-slider">
+                <span>Size</span>
+                <input type="range" min="1" max="30" step="0.5" x-model.number="$store.agent0StudioStore.textSizePct">
+                <span x-text="$store.agent0StudioStore.textSizePct + '%'"></span>
+              </div>
+              <div style="position:relative">
+                <label class="vs-label">Font <span class="vs-hint"
+                  x-text="'('+$store.agent0StudioStore.fonts.length+' available)'"></span></label>
+                <button type="button" class="vs-select"
+                        style="display:flex;align-items:center;justify-content:space-between;text-align:left;cursor:pointer;font-size:1rem"
+                        :style="`font-family:${$store.agent0StudioStore.textPreviewFontFamily}`"
+                        @click="$store.agent0StudioStore.fontMenuOpen=!$store.agent0StudioStore.fontMenuOpen">
+                  <span x-text="$store.agent0StudioStore.selectedFontLabel || 'Select a font'"></span>
+                  <span aria-hidden="true" x-text="$store.agent0StudioStore.fontMenuOpen ? '▴' : '▾'"></span>
+                </button>
+                <div class="vs-font-menu" x-show="$store.agent0StudioStore.fontMenuOpen"
+                     @click.outside="$store.agent0StudioStore.fontMenuOpen=false">
+                  <template x-for="group in $store.agent0StudioStore.fontGroups" :key="group.name">
+                    <div>
+                      <div class="vs-font-group" x-text="group.name"></div>
+                      <template x-for="font in group.fonts" :key="font.key">
+                        <button type="button" class="vs-font-row"
+                                :class="$store.agent0StudioStore.text.font===font.key && 'is-selected'"
+                                :style="`font-family:${$store.agent0StudioStore.fontFamilyFor(font.key)}`"
+                                @click="$store.agent0StudioStore.selectFont(font.key)"
+                                x-text="font.label"></button>
+                      </template>
+                    </div>
+                  </template>
+                </div>
+              </div>
+
+              <div class="vs-row">
+                <div style="flex:1">
+                  <label class="vs-label">Outline</label>
+                  <div class="vs-slider">
+                    <span>Width</span>
+                    <input type="range" min="0" max="8" x-model.number="$store.agent0StudioStore.text.stroke">
+                    <span x-text="$store.agent0StudioStore.text.stroke"></span>
+                  </div>
+                </div>
+                <div style="width:64px"><label class="vs-label">Edge</label>
+                  <input class="vs-input" type="color" x-model="$store.agent0StudioStore.text.strokeColor" style="height:32px;padding:0"></div>
+              </div>
+
+              <div class="vs-row">
+                <div style="width:64px"><label class="vs-label">Colour</label>
+                  <input class="vs-input" type="color" x-model="$store.agent0StudioStore.text.color" style="height:32px;padding:0"></div>
+                <span class="vs-hint" style="flex:1">Drag the text directly on the picture to position it.</span>
+              </div>
+              <div class="vs-row">
+                <button class="vs-btn vs-btn-primary" @click="$store.agent0StudioStore.applyTextOverlay()">Place text</button>
+                <button class="vs-btn" @click="$store.agent0StudioStore.textEdit=false">Cancel</button>
+              </div>
+            </div>
+
+            <div class="vs-panel" x-show="$store.agent0StudioStore.cropMode">
+              <span class="vs-hint">Drag the box or its corner and edge handles on the picture, then apply.</span>
+              <div class="vs-row" style="flex-wrap:wrap;gap:.25rem">
+                <span class="vs-label" style="margin:0">Shape</span>
+                <template x-for="r in ['free','1:1','4:3','3:4','16:9','9:16']" :key="r">
+                  <button class="vs-btn"
+                          :class="($store.agent0StudioStore.cropAspect||'free')===r && 'vs-btn-primary'"
+                          @click="$store.agent0StudioStore.setCropAspect(r)"
+                          x-text="r==='free' ? 'Free' : r"></button>
+                </template>
+              </div>
+              <div class="vs-row">
+                <button class="vs-btn vs-btn-primary" @click="$store.agent0StudioStore.applyCropRect()">Apply crop</button>
+                <button class="vs-btn" @click="$store.agent0StudioStore.resetCropRect()">Reset box</button>
+                <button class="vs-btn" @click="$store.agent0StudioStore.cropMode=false">Cancel</button>
+              </div>
+            </div>
+
+            <div class="vs-row">
+              <button class="vs-btn" @click="$store.agent0StudioStore.flatten()" :disabled="!$store.agent0StudioStore.hasAlpha">Flatten transparency</button>
+            </div>
+          </div>
+        </div>
+        </div>
+
+      <!-- CHAT TAB -->
+      <div class="vs-chat" x-show="$store.agent0StudioStore.tab==='chat'">
+        <div class="vs-card" style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap">
+          <span class="vs-hint">Talking to</span>
+          <input class="vs-input" type="search" placeholder="Search models"
+                 style="width:9rem;flex:0 1 9rem"
+                 x-model="$store.agent0StudioStore.chatModelQuery"
+                 title="Filter by model name or id">
+          <select class="vs-select" style="width:auto;max-width:340px"
+                  x-model="$store.agent0StudioStore.chatModel"
+                  @change="$store.agent0StudioStore.noteChatModel($store.agent0StudioStore.chatModel)"
+                  :title="$store.agent0StudioStore.selectedChatModelLabel">
+            <template x-for="m in $store.agent0StudioStore.chatModelOptions" :key="m.id">
+              <option :value="m.id" x-text="$store.agent0StudioStore.chatModelLabel(m)"></option>
+            </template>
+          </select>
+          <!-- Favourite the model in use, so the pinned ones rise to the top of
+               the favourite sort without needing a second list to manage. -->
+          <button class="vs-btn" style="padding:.25rem .45rem;line-height:1"
+                  :title="$store.agent0StudioStore.chatModelFavorites.includes($store.agent0StudioStore.chatModel) ? 'Remove from favourites' : 'Add to favourites'"
+                  :style="$store.agent0StudioStore.chatModelFavorites.includes($store.agent0StudioStore.chatModel) ? 'color:#ffd54a' : ''"
+                  @click="$store.agent0StudioStore.toggleChatModelFavorite($store.agent0StudioStore.chatModel)"
+                  x-text="$store.agent0StudioStore.chatModelFavorites.includes($store.agent0StudioStore.chatModel) ? '\u2605' : '\u2606'"></button>
+          <span class="vs-hint" x-text="'('+$store.agent0StudioStore.chatModelVisibleCount+' of '+$store.agent0StudioStore.chatModels.length+' vision models)'"></span>
+          <select class="vs-select" style="width:auto"
+                  :value="$store.agent0StudioStore.chatModelFilter"
+                  @change="$store.agent0StudioStore.setChatModelFilter($event.target.value)"
+                  title="Show only a subset of models">
+            <option value="all">All models</option>
+            <option value="favorites">Favourites</option>
+            <option value="recent">Recently used</option>
+            <option value="free">Free input</option>
+            <option value="cheap">Cheap input (≤ $1/M)</option>
+            <option value="context">Long context (≥ 100k)</option>
+            <option value="reasoning">Reasoning</option>
+            <option value="audio">Audio input</option>
+            <option value="uncensored">Uncensored</option>
+          </select>
+          <select class="vs-select" style="width:auto"
+                  :value="$store.agent0StudioStore.chatModelSort"
+                  @change="$store.agent0StudioStore.setChatModelSortOrder($event.target.value)"
+                  title="Order the list">
+            <option value="price-asc">Cheapest input first</option>
+            <option value="price-desc">Most expensive first</option>
+            <option value="output-asc">Cheapest output first</option>
+            <option value="context">Largest context first</option>
+            <option value="recent">Recently used first</option>
+            <option value="favorite">Favourites first</option>
+            <option value="name">Name (A\u2013Z)</option>
+          </select>
+          <label class="vs-row" style="gap:.3rem;font-size:.76rem"><input type="checkbox" x-model="$store.agent0StudioStore.chatAttach"> Send current image</label>
+          <span style="flex:1"></span>
+          <button class="vs-btn" @click="$store.agent0StudioStore.clearChat()">Clear chat</button>
+        </div>
+        <!-- Conversation on the left, the picture being talked about on the
+             right, so the assistant can be used without leaving the tab. -->
+        <div class="vs-chat-grid">
+        <div class="vs-chat-main">
+        <div class="vs-chat-log">
+          <template x-if="!$store.agent0StudioStore.chatMessages.length">
+            <div class="vs-empty">Ask the AI about your image, or what to change and how.</div>
+          </template>
+          <template x-for="(msg,i) in $store.agent0StudioStore.chatMessages" :key="i">
+            <div>
+              <div class="vs-msg" :class="msg.role" x-text="msg.content"></div>
+              <template x-if="msg.image || (msg.images && msg.images.length)">
+                <div style="display:flex;gap:.4rem;flex-wrap:wrap;margin-top:.4rem">
+                  <template x-for="(src,ii) in (msg.images && msg.images.length ? msg.images : [msg.image])" :key="ii">
+                    <img :src="src" alt="edited result"
+                         style="display:block;max-width:220px;border-radius:.4rem;border:1px solid var(--color-border,#3333);cursor:pointer"
+                         @click="$store.agent0StudioStore.openChatImage(msg, src)"
+                         title="Click to open on the canvas">
+                  </template>
+                </div>
+              </template>
+              <template x-if="msg.role==='assistant' && msg.action">
+                <div class="vs-row" style="margin-top:.3rem">
+                  <button class="vs-btn vs-btn-primary"
+                          :disabled="$store.agent0StudioStore.busy"
+                          @click="$store.agent0StudioStore.applyChatAction(msg)"
+                          x-text="'Apply: ' + $store.agent0StudioStore.chatActionLabel(msg)"></button>
+                </div>
+              </template>
+            </div>
+          </template>
+          <template x-if="$store.agent0StudioStore.chatPending">
+            <div class="vs-msg assistant" style="display:flex;gap:.5rem;align-items:center">
+              <div class="vs-spin"></div>
+              <span x-text="$store.agent0StudioStore.busyLabel || 'Thinking…'"></span>
+            </div>
+          </template>
+        </div>
+        <div class="vs-row">
+          <textarea class="vs-prompt" style="min-height:56px" x-model="$store.agent0StudioStore.chatInput"
+                    placeholder="e.g. what is wrong with the lighting, and what prompt should I use to fix it?"
+                    @keydown.ctrl.enter="$store.agent0StudioStore.sendChat()"></textarea>
+          <button class="vs-btn vs-btn-primary" style="height:56px"
+                    :disabled="$store.agent0StudioStore.busy || !$store.agent0StudioStore.chatInput.trim()"
+                    @click="$store.agent0StudioStore.sendChat()"
+                    x-text="$store.agent0StudioStore.chatPending ? 'Thinking…' : 'Send'"></button>
+        </div>
+        </div>
+
+        <!-- the picture under discussion, kept visible while chatting -->
+        <div class="vs-chat-side">
+          <div class="vs-card" style="display:flex;flex-direction:column;gap:.4rem">
+            <div class="vs-row" style="align-items:center">
+              <label class="vs-label" style="margin:0">On the canvas</label>
+              <span style="flex:1"></span>
+              <span class="vs-hint" x-text="($store.agent0StudioStore.imageWidth||0)+' x '+($store.agent0StudioStore.imageHeight||0)" x-show="$store.agent0StudioStore.image"></span>
+            </div>
+            <div class="vs-chat-preview">
+              <template x-if="$store.agent0StudioStore.image">
+                <img :src="$store.agent0StudioStore.image" alt="current image"
+                     @click="$store.agent0StudioStore.tab='image'" title="Open the Image tab">
+              </template>
+              <template x-if="!$store.agent0StudioStore.image">
+                <span class="vs-hint" style="padding:1rem;text-align:center">Nothing on the canvas yet. Ask for a picture and it will appear here.</span>
+              </template>
+            </div>
+          </div>
+          <div class="vs-card" x-show="$store.agent0StudioStore.lastBatch.length">
+            <div class="vs-row" style="align-items:center">
+              <span class="vs-label" style="margin:0" x-text="'Last batch ('+$store.agent0StudioStore.lastBatch.length+')'"></span>
+              <span style="flex:1"></span>
+              <button class="vs-btn" style="padding:.15rem .4rem;font-size:.72rem"
+                      @click="$store.agent0StudioStore.tab='image'">Open library</button>
+            </div>
+            <div class="vs-chat-batch">
+              <template x-for="(b,bi) in $store.agent0StudioStore.lastBatch" :key="bi">
+                <img :src="b.url" :alt="'variant '+(bi+1)"
+                     @click="$store.agent0StudioStore.setImage(b.url, null)"
+                     :title="'Load variant '+(bi+1)+' on the canvas'">
+              </template>
+            </div>
+          </div>
+        </div>
+        </div>
+      </div>
+
+      <!-- full size viewer -->
+      <!-- side-by-side comparison of two library images -->
+      <div class="vs-compare-view" x-show="$store.agent0StudioStore.compareOpen" style="display:none">
+        <div class="vs-fullview-bar">
+          <strong style="font-size:.85rem">Compare</strong>
+          <span class="vs-hint" x-text="'same prompt - tick the keepers, trash the rest ('+($store.agent0StudioStore.compareBatch||[]).length+' images)'"></span>
+          <span style="flex:1"></span>
+          <button class="vs-btn" @click="$store.agent0StudioStore.selectAllCompare()">Select all</button>
+          <button class="vs-btn" @click="$store.agent0StudioStore.clearComparePicks()"
+                  :disabled="!$store.agent0StudioStore.comparePickedCount">Clear ticks</button>
+          <button class="vs-btn" @click="$store.agent0StudioStore.closeCompare()">Close</button>
+        </div>
+        <div class="vs-compare-actions">
+          <span class="vs-hint" x-text="($store.agent0StudioStore.comparePickedCount||0)+' ticked'"></span>
+          <button class="vs-btn vs-btn-primary"
+                  @click="$store.agent0StudioStore.keepComparePicks()"
+                  :disabled="!$store.agent0StudioStore.comparePickedCount"
+                  title="Keep every ticked image and move the rest of this prompt's images to the trash">Keep selected</button>
+          <button class="vs-btn"
+                  @click="$store.agent0StudioStore.deleteComparePicks()"
+                  :disabled="!$store.agent0StudioStore.comparePickedCount"
+                  title="Move every ticked image to the trash">Delete selected</button>
+          <span style="flex:1"></span>
+          <span class="vs-hint vs-compare-prompt" x-text="$store.agent0StudioStore.compareBatchPrompt"></span>
+        </div>
+        <div class="vs-name-editor vs-compare-confirm" x-show="$store.agent0StudioStore.compareConfirmOpen" style="display:none">
+          <span class="vs-hint" style="flex:1 1 12rem;min-width:0"
+                x-text="$store.agent0StudioStore.confirmMessage"></span>
+          <button type="button" class="vs-btn vs-btn-primary"
+                  @click="$store.agent0StudioStore.runConfirm()">Yes, do it</button>
+          <button type="button" class="vs-btn"
+                  @click="$store.agent0StudioStore.cancelConfirm()">Cancel</button>
+        </div>
+        <div class="vs-compare-grid">
+          <template x-for="side in $store.agent0StudioStore.compareBatch" :key="side.id">
+            <div class="vs-compare-card"
+                 :class="$store.agent0StudioStore.isComparePicked(side.id) && 'vs-compare-picked'">
+              <img :src="side.url" :alt="side.label" @click="$store.agent0StudioStore.loadCompareSide(side)"
+                   title="Open this image on the canvas">
+              <div class="vs-compare-meta">
+                <div class="vs-row" style="gap:.3rem;align-items:center">
+                  <input type="checkbox"
+                         :checked="$store.agent0StudioStore.isComparePicked(side.id)"
+                         @click.stop="$store.agent0StudioStore.toggleComparePick(side.id)"
+                         title="Tick to batch keep or delete">
+                  <strong x-text="side.model || 'unknown model'"></strong>
+                  <span style="flex:1"></span>
+                  <span class="vs-hint" x-text="(side.width||0)+' x '+(side.height||0)"></span>
+                </div>
+              </div>
+              <div class="vs-row" style="gap:.25rem">
+                <button class="vs-btn" style="flex:1"
+                        @click="$store.agent0StudioStore.useAsStyleRef(side)"
+                        title="Add this image as a style reference for the next generation">Use as reference</button>
+                <button class="vs-btn vs-btn-primary" style="flex:1"
+                        @click="$store.agent0StudioStore.keepOneCompare(side)"
+                        title="Keep this image and move the rest of the batch to the trash">Keep this</button>
+              </div>
+            </div>
+          </template>
+        </div>
+      </div>
+
+
+
+    </div>
+  </template>
+
+<!-- Overlays live in their own Alpine scope so they render regardless of
+     where the studio body ended up in the document. -->
+<div x-data>
+  <template x-if="$store.agent0StudioStore">
+    <div class="vs-overlays">
+      <div class="vs-fullview" x-show="$store.agent0StudioStore.fullView" style="display:none" @click.self="$store.agent0StudioStore.closeFullView()">
+        <div class="vs-fullview-bar">
+          <span x-text="'Full size - '+$store.agent0StudioStore.imageWidth+' x '+$store.agent0StudioStore.imageHeight"></span>
+          <span style="flex:1"></span>
+          <span class="vs-hint" x-text="$store.agent0StudioStore.fullViewFit ? 'fit to screen' : 'actual pixels (scroll to pan)'"></span>
+          <button class="vs-btn" :class="!$store.agent0StudioStore.fullViewFit && 'vs-btn-primary'"
+                  @click="$store.agent0StudioStore.toggleFullViewFit()"
+                  x-text="$store.agent0StudioStore.fullViewFit ? '1:1' : 'Fit'"
+                  title="Toggle between fit-to-screen and actual pixels"></button>
+          <button class="vs-btn" @click="$store.agent0StudioStore.closeFullView()">Close</button>
+        </div>
+        <div class="vs-fullview-scroll" :class="$store.agent0StudioStore.fullViewFit ? 'fit' : 'actual'" @click.self="$store.agent0StudioStore.closeFullView()">
+          <img :src="$store.agent0StudioStore.image" alt="full size preview">
+        </div>
+      </div>
+
+      <!-- image details panel -->
+      <div class="vs-info-panel" x-show="$store.agent0StudioStore.infoAsset" style="display:none">
+        <div class="vs-info-card">
+          <div class="vs-info-head">
+            <strong>Image details</strong>
+            <span style="flex:1"></span>
+            <button class="vs-btn" @click="$store.agent0StudioStore.closeInfo()" title="Close">×</button>
+          </div>
+
+          <template x-if="$store.agent0StudioStore.infoAsset">
+            <img :src="$store.agent0StudioStore.infoAsset.url || $store.agent0StudioStore.infoAsset.thumb_url"
+                 alt="image preview"
+                 style="width:100%;max-height:220px;object-fit:contain;border-radius:.4rem;background:#0002;margin-bottom:.5rem">
+          </template>
+
+          <template x-if="$store.agent0StudioStore.infoAsset && $store.agent0StudioStore.infoAsset.prompt">
+            <div style="margin-bottom:.5rem">
+              <div class="vs-label">Prompt</div>
+              <div class="vs-info-prompt" x-text="$store.agent0StudioStore.infoAsset.prompt"></div>
+              <div class="vs-row" style="margin-top:.3rem">
+                <button class="vs-btn" @click="$store.agent0StudioStore.copyPrompt()">Copy prompt</button>
+                <button class="vs-btn" @click="$store.agent0StudioStore.usePrompt()">Use prompt</button>
+                <button class="vs-btn" @click="$store.agent0StudioStore.reuseSettings()"
+                        title="Restore the model and every generation setting that made this image">Reuse settings</button>
+                <button class="vs-btn" @click="$store.agent0StudioStore.openCompareBatch($store.agent0StudioStore.infoAsset)"
+                        title="Compare every image made from this same prompt - keep some, delete the rest">Compare same prompt</button>
+                <button class="vs-btn" @click="$store.agent0StudioStore.useAsStyleRef()"
+                        :disabled="!$store.agent0StudioStore.styleRefModels.length"
+                        :title="$store.agent0StudioStore.supportsStyleRefs ? 'Use this image as a style reference' : 'Switches to ' + (($store.agent0StudioStore.styleRefModels[0] || {}).name || 'a capable model') + ' and adds this as a reference'">Style ref</button>
+              </div>
+              <div class="vs-row" style="margin-top:.35rem;align-items:center">
+                <span class="vs-label" style="margin:0">Project</span>
+                <select class="vs-select" style="flex:1"
+                        :value="$store.agent0StudioStore.infoAsset.project || ''"
+                        @change="$store.agent0StudioStore.assignToProject($store.agent0StudioStore.infoAsset, $event.target.value)">
+                  <option value="">No project</option>
+                  <template x-for="p in $store.agent0StudioStore.projects" :key="p.id">
+                    <option :value="p.id" x-text="p.name"></option>
+                  </template>
+                </select>
+              </div>
+            </div>
+          </template>
+
+          <table class="vs-info-table">
+            <tbody>
+              <template x-for="row in $store.agent0StudioStore.infoRows()" :key="row.label">
+                <tr><th x-text="row.label"></th><td x-text="row.value"></td></tr>
+              </template>
+            </tbody>
+          </table>
+
+          <div class="vs-row" style="margin-top:.5rem">
+            <button class="vs-btn vs-btn-primary" @click="$store.agent0StudioStore.openInfoImage()">Open on canvas</button>
+            <span style="flex:1"></span>
+            <button class="vs-btn" @click="$store.agent0StudioStore.closeInfo()">Close</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </template>
+</div>
+
+</div>
+</body>
+</html>

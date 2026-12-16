@@ -1,0 +1,7 @@
+# Agent0 Studio defaults
+api_base: https://llm.agent-zero.ai/v1
+default_model: z-image-turbo
+chat_model: gemini-3-5-flash-lite
+request_timeout: 300
+library_limit: 500
+max_style_references: 4
