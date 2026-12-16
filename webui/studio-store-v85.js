@@ -133,7 +133,6 @@ export const store = createStore("agent0StudioStore", {
   currentAsset: null,
   displayW: 0,
   displayH: 0,
-  lastOpenMs: 0,
 
   // ------------------------------------------------------------- zoom / view
   zoom: 1,
@@ -196,7 +195,6 @@ export const store = createStore("agent0StudioStore", {
   trashCount: 0,
   duplicateCount: 0,
   trashOpen: false,
-  exportPreset: "web",
   timelineItems: [],
   infoAsset: null,
   infoLineage: null,   // {parent, ref_parents, children, child_count} for infoAsset
@@ -215,7 +213,6 @@ export const store = createStore("agent0StudioStore", {
   compareBatch: [],         // every image shown in the Compare view
   compareBatchPrompt: "",   // the prompt the batch came from
   compareSelected: [],      // ids ticked inside the Compare view
-  infoSamePromptTotal: 0,   // how many images share the info panel prompt
 
   // -------------------------------------------------------------------- chat
   chatMessages: [],
@@ -359,11 +356,6 @@ export const store = createStore("agent0StudioStore", {
     }
     if (typeof saved.negativePrompt === "string") this.negativePrompt = saved.negativePrompt;
     return true;
-  },
-
-  resetSettings() {
-    try { localStorage.removeItem(this.settingsKey); } catch (err) {}
-    this._notify("success", "Saved settings cleared");
   },
 
   async onOpen() {
@@ -578,14 +570,7 @@ export const store = createStore("agent0StudioStore", {
     if (!limits.length) return this.modelPromptLimit(this.model);
     return Math.min(...limits.map((l) => l.limit));
   },
-  get promptTightest() {
-    const limits = this.promptLimits;
-    if (!limits.length) return null;
-    return limits.reduce((a, b) => (b.limit < a.limit ? b : a));
-  },
-  get promptOverLimitModels() { return this.promptLimits.filter((l) => l.over); },
   get promptOverLimit() { return this.prompt.length > this.promptLimit; },
-  get promptRemaining() { return Math.max(0, this.promptLimit - this.prompt.length); },
   get supportsTransparent() { return !!(((this.currentModel || {}).constraints || {}).supportsTransparentBackground); },
   get supportsStyleRefs() {
     const c = ((this.currentModel || {}).constraints || {});
@@ -604,8 +589,6 @@ export const store = createStore("agent0StudioStore", {
     this.steps = this.maxSteps ? (steps.default || Math.min(20, this.maxSteps)) : null;
     this.transparentBackground = false;
   },
-
-  onModelChange() { this.syncModelConstraints(); },
 
   // ------------------------------------------------------------ multi-model
   get activeModels() {
@@ -731,7 +714,6 @@ export const store = createStore("agent0StudioStore", {
     return null;
   },
 
-  get unitCostUsd() { return this.unitCostFor(this.model); },
   get imageCount() { return Math.max(1, Math.min(4, Number(this.count) || 1)); },
   get totalImageCount() { return this.activeModels.length * this.imageCount; },
 
@@ -1050,8 +1032,6 @@ export const store = createStore("agent0StudioStore", {
     return !!before && !!after && before !== after;
   },
 
-  get compareAvailable() { return this.compareReady; },
-
   _canvasSide() {
     if (!this.image) return null;
     const meta = this.currentAsset || {};
@@ -1128,10 +1108,6 @@ export const store = createStore("agent0StudioStore", {
   abOpenPicker(which) {
     this.abTarget = which === "after" ? "after" : "before";
     this.abPicking = this.abTarget;
-  },
-
-  abCollapse() {
-    if (this.compareReady) this.abPicking = "";
   },
 
   pickCompareSide(which, id) {
@@ -1674,12 +1650,6 @@ export const store = createStore("agent0StudioStore", {
     if (this.textEdit) this.measureDisplay();
   },
 
-  clampText() {
-    this.text.x = Math.min(0.98, Math.max(0, Number(this.text.x) || 0));
-    this.text.y = Math.min(0.98, Math.max(0, Number(this.text.y) || 0));
-    this.text.sizeFrac = Math.min(0.6, Math.max(0.01, Number(this.text.sizeFrac) || 0.06));
-  },
-
   get textFontPx() { return Math.max(8, (this.text.sizeFrac || 0.06) * (this.displayW || 320)); },
   get textSizePct() { return Math.round((this.text.sizeFrac || 0) * 1000) / 10; },
   set textSizePct(value) { this.text.sizeFrac = Math.min(0.6, Math.max(0.01, (Number(value) || 6) / 100)); },
@@ -1783,7 +1753,6 @@ export const store = createStore("agent0StudioStore", {
     this.ensureFontFaces();
   },
 
-  get refLimit() { return this.supportsStyleRefs ? this.maxStyleRefs : 0; },
   get canAddRef() { return this.supportsStyleRefs && this.styleRefs.length < this.maxStyleRefs; },
 
   // Models that can take references, newest-first is not meaningful here, so
@@ -2437,17 +2406,6 @@ export const store = createStore("agent0StudioStore", {
     }
   },
 
-  async setProject(id) {
-    this.project = id || "";
-    await this.loadLibrary(1);
-  },
-
-  get currentProjectName() {
-    if (!this.project) return "All projects";
-    const found = (this.projects || []).find((p) => p.id === this.project);
-    return found ? found.name : "All projects";
-  },
-
   // window.prompt/confirm are silently blocked in this WebUI (measured: prompt
   // returns null in 3 ms), which made + Project and + Folder look dead. The UI
   // now collects the name inline.
@@ -2628,11 +2586,6 @@ export const store = createStore("agent0StudioStore", {
       await this.reloadLibrary();
       this._notify("success", name ? `Moved to "${name}"` : "Moved to the root folder");
     } catch (err) { this._notify("error", err.message); }
-  },
-
-  async assignCurrentToFolder(name) {
-    if (!this.imageAssetId) { this._notify("error", "Load a library image first"); return; }
-    await this.assignToFolder({ id: this.imageAssetId }, name);
   },
 
   async renameFolder(oldName, nameArg) {
@@ -2856,22 +2809,6 @@ export const store = createStore("agent0StudioStore", {
     }
   },
 
-  // -------------------------------------------------- compare: keep a winner
-  async keepCompareSide(side) {
-    if (!side || !side.id) return;
-    const other = (this.comparePair || []).find((p) => p.id !== side.id);
-    if (!other) return;
-    try {
-      await this._call("library", { action: "batch", verb: "trash", ids: [other.id] });
-      this.closeCompare();
-      this.selection = [];
-      await this.loadLibrary(1);
-      this._notify("success", `Kept ${side.model || "this image"}; the other went to the trash`);
-    } catch (err) {
-      this._notify("error", err.message);
-    }
-  },
-
   async toggleTrashView() {
     this.trashOpen = !this.trashOpen;
     if (this.trashOpen) await this.loadTrash();
@@ -2930,17 +2867,6 @@ export const store = createStore("agent0StudioStore", {
     } finally {
       this.libraryBusy = false;
     }
-  },
-
-  // ---------------------------------------------------------------- export
-  exportPresets() {
-    return [
-      { key: "web", label: "Web (JPEG 82%, 2048px)" },
-      { key: "instagram", label: "Instagram (1080 square)" },
-      { key: "print", label: "Print (PNG 4096px)" },
-      { key: "transparent", label: "Transparent (PNG)" },
-      { key: "original", label: "Original (PNG)" },
-    ];
   },
 
   exportAssetPreset(item, preset) {
@@ -3058,11 +2984,6 @@ export const store = createStore("agent0StudioStore", {
       this._notify("success", "Image deleted");
     } catch (err) { this._notify("error", err.message); }
     finally { this.libraryBusy = false; }
-  },
-
-  async libraryPage_(delta) {
-    const next = Math.max(1, Math.min(this.libraryPages, this.libraryPage + delta));
-    await this.loadLibrary(next);
   },
 
   // ------------------------------------------------------------- image details
@@ -3646,12 +3567,6 @@ export const store = createStore("agent0StudioStore", {
     if (!m) return false;
     if (this.modelMatches(m)) return false;
     return (this.modelOptions || []).some((x) => x.id !== m.id) || !(this.models || []).length;
-  },
-
-  noteModel(id) {
-    if (!id) return;
-    this.modelRecent = [id, ...this.modelRecent.filter((x) => x !== id)].slice(0, 12);
-    this.saveSettings();
   },
 
   toggleModelFavorite(id) {

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from usr.plugins.agent0studio.helpers import image_engine as ie
-from usr.plugins.agent0studio.helpers.a0_client import A0Client, ApiError
+from usr.plugins.agent0studio.helpers.a0_client import A0Client
 
 PLUGIN_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = PLUGIN_DIR / "data"
@@ -70,11 +70,42 @@ def config() -> dict[str, Any]:
     return merged
 
 
+def _resolve_api_key() -> str:
+    """Find the Agent Zero API key the way the framework itself stores it.
+
+    The key lives under the ``a0_venice`` provider, so the framework reads
+    ``API_KEY_A0_VENICE`` from usr/.env (see helpers.dotenv / models.get_api_key).
+    The environment is checked first, then the framework resolver, so the plugin
+    keeps working when a key is rotated or only present in .env.
+    """
+    for name in ("API_KEY_A0_VENICE", "A0_VENICE_API_KEY", "A0_API_KEY"):
+        value = (os.environ.get(name) or "").strip()
+        if value:
+            return value
+    try:
+        from helpers import dotenv
+
+        value = (dotenv.get_dotenv_value("API_KEY_A0_VENICE") or "").strip()
+        if value:
+            return value
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import models
+
+        value = (models.get_api_key("a0_venice") or "").strip()
+        if value and value != "None":
+            return value
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
 def client() -> A0Client:
     cfg = config()
     return A0Client(
         api_base=str(cfg.get("api_base") or "").strip(),
-        api_key=os.environ.get("API_KEY_A0_VENICE", "").strip(),
+        api_key=_resolve_api_key(),
         timeout=int(cfg.get("request_timeout") or 300),
     )
 
@@ -577,9 +608,9 @@ def contact_sheet(asset_ids: list[str], columns: int = 3, cell: int = 420) -> di
     sheet = PILImage.new("RGB", (sheet_w, sheet_h), (18, 18, 22))
     draw = PILImageDraw.Draw(sheet)
     try:
-        font = PILImageFont.truetype(
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 15
-        )
+        from usr.plugins.agent0studio.helpers import fonts as font_registry
+
+        font = PILImageFont.truetype(font_registry.resolve("inter"), 15)
     except Exception:  # noqa: BLE001
         font = PILImageFont.load_default()
 
@@ -665,85 +696,6 @@ def export_asset(asset_id: str, preset: str = "web") -> tuple[bytes, str, str]:
     ext = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}.get(mime, "png")
     stem = str(record.get("id") or "image")[:12]
     return data, mime, f"agent0studio-{preset}-{stem}.{ext}"
-
-
-_META_PREFIX = re.compile(
-    r"^\s*(?:please\s+)?(?:can\s+you\s+)?(?:create|make|generate|give\s+me|show\s+me|draw|render|paint)\s+"
-    r"(?:\d+\s+)?(?:images?|pictures?|photos?|renders?)?\s*(?:of\s+)?",
-    re.IGNORECASE,
-)
-# One trailing meta token. `with` is deliberately excluded: stripping it would
-# damage real prompts such as "a cat with a hat".
-_META_TAIL_TOKEN = (
-    r"(?:using\s+[\w.\-]+"
-    r"|at\s+(?:\d+\s*[kK]|\d+\s*x\s*\d+|\d+:\d+)"
-    r"|in\s+\d+:\d+"
-    r"|aspect\s+ratio\s+\d+:\d+)"
-)
-# A *chain* of them, so "using venice-sd35 at 16:9" is stripped entirely.
-_META_TAIL = re.compile(r"(?:\s*,?\s*" + _META_TAIL_TOKEN + r")+\s*$", re.IGNORECASE)
-
-
-def clean_prompt(text: str) -> str:
-    """Strip chat meta-instructions from a stored prompt.
-
-    Older assets stored the whole chat sentence, so the picture was drawn from
-    text like "Create 1 image of a red apple using seedream-v5-5 at 4K in 1:1".
-    This recovers the real subject without touching genuine prompt wording.
-    """
-    value = " ".join(str(text or "").split())
-    if not value:
-        return ""
-    for _ in range(3):
-        before = value
-        value = _META_TAIL.sub("", value)
-        value = _META_PREFIX.sub("", value)
-        value = value.strip(" ,.-")
-        if value == before:
-            break
-    return value
-
-
-def repair_recovered() -> dict:
-    """Re-identify assets that were adopted anonymously as kind="recovered".
-
-    The concurrent-write race lost the index record but not the file, and the
-    EXIF block the gateway embeds still carries prompt and model. This rewrites
-    those records from that metadata. Idempotent.
-    """
-    index = load_index()
-    fixed = []
-    for asset_id, record in index.items():
-        if record.get("kind") != "recovered" and not record.get("recovered_from_exif"):
-            continue
-        if record.get("prompt") and record.get("model"):
-            continue
-        path = LIB_DIR / str(record.get("file") or "")
-        if not path.is_file():
-            continue
-        meta = _exif_meta(path)
-        if not meta.get("prompt"):
-            continue
-        record.update(meta)
-        fixed.append(asset_id)
-    if fixed:
-        save_index(index)
-    return {"updated": len(fixed), "ids": fixed[:20]}
-
-
-def repair_prompts() -> dict:
-    """Clean legacy meta-instructions out of stored prompts. Idempotent."""
-    index = load_index()
-    changed = []
-    for record in index.values():
-        original = record.get("prompt") or ""
-        cleaned = clean_prompt(original)
-        if cleaned and cleaned != original:
-            record["prompt"] = cleaned
-            changed.append(record.get("id"))
-    if changed:
-        save_index(index)
-    return {"updated": len(changed), "ids": changed[:10]}
 
 
 def load_projects() -> dict[str, dict]:
@@ -1041,14 +993,6 @@ def duplicate_map(index: dict | None = None) -> dict[str, int]:
             for asset_id in ids:
                 out[asset_id] = len(ids)
     return out
-
-
-def duplicate_groups(index: dict | None = None) -> int:
-    """How many assets are redundant copies (total - one keeper per group)."""
-    dupes = duplicate_map(index)
-    if not dupes:
-        return 0
-    return len(dupes) - len({v for v in dupes.values()} | set()) if False else _redundant(dupes)
 
 
 def _redundant(dupes: dict[str, int]) -> int:

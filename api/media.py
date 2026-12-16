@@ -11,7 +11,7 @@ because asset ids are unique per stored image.
 
 from helpers.api import ApiHandler, Request, Response
 
-from usr.plugins.agent0studio.helpers import image_engine as ie, studio
+from usr.plugins.agent0studio.helpers import studio
 
 
 class Media(ApiHandler):

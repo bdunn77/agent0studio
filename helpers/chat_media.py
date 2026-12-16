@@ -32,7 +32,3 @@ def data_url(blob: bytes) -> tuple[str, str]:
     image.save(buffer, "WEBP", quality=QUALITY, method=4)
     encoded = base64.b64encode(buffer.getvalue()).decode()
     return f"data:image/webp;base64,{encoded}", "image/webp"
-
-
-def describe_payload(blob: bytes) -> dict:
-    return {"bytes": len(blob)}

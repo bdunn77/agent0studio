@@ -6,3 +6,6 @@ __pycache__/
 *.pyc
 .venv/
 .bak-nomask/
+.bak-nomask/
+*.bak
+*.bak-*

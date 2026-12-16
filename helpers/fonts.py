@@ -57,46 +57,64 @@ CATALOG: tuple[FontOption, ...] = (
     # --- mono / technical ---
     FontOption("jetbrainsmono", "JetBrains Mono", "JetBrainsMono.ttf", "Mono"),
     FontOption("spacemono", "Space Mono", "SpaceMono.ttf", "Mono"),
-    # --- system fallback ---
-    FontOption("dejavu", "DejaVu Sans", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "System"),
+    # --- system fallback (rendered with the bundled default when no OS font is found) ---
+    FontOption("dejavu", "DejaVu Sans", "", "System"),
 )
 
 BY_KEY = {option.key: option for option in CATALOG}
 DEFAULT_KEY = "inter"
 
 
+def _system_candidates() -> list[Path]:
+    """Common OS sans-serif locations, for the System fallback entry only."""
+    return [
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+        Path("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
+        Path("/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"),
+        Path("/Library/Fonts/Arial Bold.ttf"),
+        Path("C:/Windows/Fonts/arialbd.ttf"),
+        Path("C:/Windows/Fonts/segoeuib.ttf"),
+    ]
+
+
 def resolve(key: str | None) -> str:
     """Return an absolute font file path for a key, falling back safely."""
-    option = BY_KEY.get((key or "").strip().lower())
-    if option is None:
-        option = BY_KEY[DEFAULT_KEY]
-    candidate = Path(option.file)
-    path = candidate if candidate.is_absolute() else FONT_DIR / candidate
-    if path.is_file():
-        return str(path)
-    # last resort: bundled default, then a system font
+    option = BY_KEY.get((key or "").strip().lower()) or BY_KEY[DEFAULT_KEY]
+    if option.file:
+        candidate = Path(option.file)
+        path = candidate if candidate.is_absolute() else FONT_DIR / candidate
+        if path.is_file():
+            return str(path)
+    if option.key == "dejavu":
+        for candidate in _system_candidates():
+            if candidate.is_file():
+                return str(candidate)
+    # last resort: the bundled default font (always shipped with the plugin)
     fallback = FONT_DIR / BY_KEY[DEFAULT_KEY].file
     if fallback.is_file():
         return str(fallback)
-    return "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+    for candidate in _system_candidates():
+        if candidate.is_file():
+            return str(candidate)
+    raise FileNotFoundError("No usable font file found")
 
 
 def catalog() -> list[dict]:
     """Describe available fonts for the UI."""
     items = []
     for option in CATALOG:
-        path = Path(option.file)
-        full = path if path.is_absolute() else FONT_DIR / path
-        bundled = not path.is_absolute()
+        path = Path(option.file) if option.file else Path()
+        full = path if (option.file and path.is_absolute()) else (FONT_DIR / path if option.file else Path())
+        bundled = bool(option.file) and not path.is_absolute()
+        try:
+            available = Path(resolve(option.key)).is_file()
+        except Exception:  # noqa: BLE001
+            available = full.is_file()
         items.append({
             "key": option.key,
             "label": option.label,
             "category": option.category,
-            "available": full.is_file(),
+            "available": available,
             "url": f"/api/plugins/agent0studio/fontfile?key={option.key}" if bundled else None,
         })
     return items
-
-
-def available_count() -> int:
-    return sum(1 for item in catalog() if item["available"])

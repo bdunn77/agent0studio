@@ -21,42 +21,6 @@ from usr.plugins.agent0studio.helpers import image_engine as ie, segmentation
 AUTO_OPS = {"adjust", "remove_bg", "upscale"}
 
 
-def generate_image(client, prompt: str, model: str, aspect_ratio: str | None = None,
-                   resolution: str | None = None,
-                   transparent: bool = False) -> tuple[bytes, str, dict]:
-    """Create a brand-new image through the Agent Zero API.
-
-    Chat is expected to hand back a picture when the user asks for one, so this
-    path is executed immediately rather than offered as a button.
-    """
-    from usr.plugins.agent0studio.helpers import image_engine as ie
-
-    clean = (prompt or "").strip()
-    if not clean:
-        raise ValueError("No prompt to generate from.")
-
-    payload = {
-        "model": model,
-        "prompt": clean,
-        "format": "webp",
-        "hide_watermark": True,
-        "transparent_background": bool(transparent),
-    }
-    if aspect_ratio:
-        payload["aspect_ratio"] = aspect_ratio
-    if resolution:
-        payload["resolution"] = resolution
-
-    images = client.generate(payload)
-    if not images:
-        raise ValueError("The image API returned nothing.")
-    first = images[0]
-    return first.data, first.mime, {
-        "op": "generate", "model": model, "prompt": clean,
-        "engine": "a0-api", "aspect_ratio": aspect_ratio, "resolution": resolution,
-    }
-
-
 MAX_IMAGES_PER_REQUEST = 8
 
 

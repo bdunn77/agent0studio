@@ -1,21 +1,20 @@
-"""Local pixel engine for Agent0 Studio.
+"""Local image editing helpers for Agent0 Studio.
 
-Everything here runs in-process with PIL/numpy/OpenCV so that background
-removal, upscaling, adjustments, cropping and text work without any Venice edit
-endpoint (the Agent Zero gateway exposes text-to-image + chat only).
+Everything here runs in-process with PIL + numpy so that background removal,
+upscaling, adjustments, cropping and text work without any Venice edit endpoint
+(the Agent Zero gateway exposes text-to-image + chat only).
 """
 
 from __future__ import annotations
 
 import base64
 import io
-from typing import Any
 
-import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
 MAX_EDGE = 8192
+DEFAULT_FONT_KEY = "inter"
 
 
 class ImageError(RuntimeError):
@@ -83,60 +82,55 @@ def flatten(image: Image.Image, background: tuple[int, int, int] = (255, 255, 25
     return canvas
 
 
-def clamp_edge(image: Image.Image, limit: int = MAX_EDGE) -> Image.Image:
-    w, h = image.size
-    if max(w, h) <= limit:
-        return image
-    scale = limit / max(w, h)
-    return image.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.LANCZOS)
+
 
 
 # ------------------------------------------------------------ background remover
 def remove_background(image: Image.Image, tolerance: int = 28, feather_px: float = 2.0,
                       seed_border: bool = True) -> Image.Image:
-    """Flood-fill the background from border seeds and return a transparent PNG."""
+    """Flood-fill the background from border seeds and return a transparent PNG.
+
+    Uses PIL only (no OpenCV): the border pixels are flood-filled to a sentinel
+    colour, and every pixel that became the sentinel is background.
+    """
     rgba = to_rgba(image)
-    arr = np.asarray(rgba.convert("RGB"))
-    h, w = arr.shape[:2]
-    if h == 0 or w == 0:
+    rgb = rgba.convert("RGB")
+    w, h = rgb.size
+    if w == 0 or h == 0:
         raise ImageError("Empty image")
 
-    mask = np.zeros((h + 2, w + 2), np.uint8)
-    filled = arr.copy()
-    base_mask = np.zeros((h, w), np.uint8)
-
-    if seed_border:
-        seeds = []
+    if not seed_border:
+        alpha = Image.new("L", (w, h), 0)
+    else:
+        sentinel = (255, 0, 255)
+        filled = rgb.copy()
+        tol = max(0, int(tolerance))
         step = max(1, min(w, h) // 48)
+        seeds = []
         for x in range(0, w, step):
-            seeds.append((x, 0))
-            seeds.append((x, h - 1))
+            seeds.append((x, 0)); seeds.append((x, h - 1))
         for y in range(0, h, step):
-            seeds.append((0, y))
-            seeds.append((w - 1, y))
+            seeds.append((0, y)); seeds.append((w - 1, y))
         seen = set()
         for sx, sy in seeds:
-            key = (sx, sy)
-            if key in seen:
+            if (sx, sy) in seen:
                 continue
-            seen.add(key)
-            if int(base_mask[sy, sx]) == 255:
+            seen.add((sx, sy))
+            if filled.getpixel((sx, sy)) == sentinel:
                 continue
-            m = mask.copy()
-            cv2.floodFill(filled, m, (sx, sy), (0, 0, 0),
-                          loDiff=(tolerance,) * 3, upDiff=(tolerance,) * 3,
-                          flags=8 | cv2.FLOODFILL_MASK_ONLY | (255 << 8))
-            filled_mask = m[1:-1, 1:-1]
-            base_mask = np.maximum(base_mask, filled_mask)
-    else:
-        base_mask[:] = 255
+            ImageDraw.floodfill(filled, (sx, sy), sentinel, thresh=tol)
+        # Build the alpha mask from the sentinel pixels.
+        arr = np.asarray(filled)
+        bg = np.all(arr == np.array(sentinel, dtype=np.uint8), axis=-1)
+        alpha_arr = np.where(bg, 0, 255).astype(np.uint8)
+        alpha = Image.fromarray(alpha_arr, "L")
 
-    alpha = 255 - base_mask
     if feather_px and feather_px > 0:
-        alpha = cv2.GaussianBlur(alpha, (0, 0), feather_px)
+        alpha = alpha.filter(ImageFilter.GaussianBlur(float(feather_px)))
 
-    out = np.dstack([arr, alpha])
-    return Image.fromarray(out, "RGBA")
+    out = rgb.convert("RGBA")
+    out.putalpha(alpha)
+    return out
 
 
 # --------------------------------------------------------------------- upscale
@@ -283,9 +277,10 @@ def add_text(image: Image.Image, text: str, x: int, y: int, size: int = 48,
     except Exception:  # noqa: BLE001
         font = None
     if font is None:
+        # fonts.resolve already searches the bundled files first and OS sans-serif
+        # fonts (Linux/macOS/Windows) after; load_default is the final safeguard.
         try:
-            font = ImageFont.truetype(
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", int(size))
+            font = ImageFont.truetype(font_registry.resolve(DEFAULT_FONT_KEY), int(size))
         except Exception:  # noqa: BLE001
             font = ImageFont.load_default()
 
@@ -328,17 +323,6 @@ def add_text(image: Image.Image, text: str, x: int, y: int, size: int = 48,
     return out
 
 
-def info(image: Image.Image) -> dict[str, Any]:
-    return {
-        "width": image.width,
-        "height": image.height,
-        "mode": image.mode,
-        "has_alpha": image.mode == "RGBA",
-    }
 
 
-def thumbnail(image: Image.Image, edge: int = 320) -> str:
-    copy = to_rgba(image)
-    copy.thumbnail((edge, edge), Image.LANCZOS)
-    b64, _ = encode(copy, "png")
-    return b64
+
