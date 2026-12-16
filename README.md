@@ -1,5 +1,7 @@
 # Agent0 Studio — Agent Zero plugin
 
+![Agent0 Studio in action](webui/header.gif)
+
 A Venice-Studio-style image workspace that runs entirely on your **Agent Zero API key**
 (`llm.agent-zero.ai`). Generate images with the full Agent Zero image catalogue, edit them
 with built-in local image tools (no extra service or API key), and talk to a vision AI that
