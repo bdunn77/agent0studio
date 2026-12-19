@@ -20,6 +20,9 @@ const STYLE_PRESETS = [
 
 const ADJUST_NEUTRAL = { brightness: 1, contrast: 1, saturation: 1, sharpness: 1, blur: 0, warmth: 0 };
 
+// Catalogue auto-refresh timer (module scope: not reactive state).
+let catalogTimer = null;
+
 function money(value) {
   return value < 0.1 ? `$${value.toFixed(3)}` : `$${value.toFixed(2)}`;
 }
@@ -29,10 +32,21 @@ export const store = createStore("agent0StudioStore", {
   ready: false,
   busy: false,
   busyLabel: "",
+  // Model catalogue refresh: models are released on the key over time, so the
+  // catalogue is re-fetched periodically (and on demand) without a reload.
+  modelRefreshBusy: false,
+  modelsFetchedAt: 0,
+  catalogRefreshSeconds: 600,
+  newModelsNotice: "",
+  newModels: [],
   // Library mutations (trash / restore / purge / batch / file-into-project) run
   // on their own flag so they keep working while images render. Sharing the
   // generation `busy` flag made every delete a silent no-op during a run.
   libraryBusy: false,
+  // Prompt writing (enhance / expand / describe) runs on its own flag so it
+  // stays available while images render - a prompt edit cannot disturb a run
+  // whose parameters were already snapshotted.
+  promptBusy: false,
   // Guard against out-of-order list responses: switching folder A -> B quickly
   // could let a slow A response land after B and show the wrong grid.
   _libSeq: 0,
@@ -69,7 +83,7 @@ export const store = createStore("agent0StudioStore", {
   modelFilter: "all",
   modelQuery: "",
   modelSortChoices: ["favorite", "price-asc", "price-desc", "newest", "name", "recent", "catalogue"],
-  modelFilterChoices: ["all", "favorites", "recent", "refs", "cheap", "uncensored"],
+  modelFilterChoices: ["all", "editing", "favorites", "recent", "refs", "cheap", "uncensored"],
   aspectRatios: ASPECT_RATIOS,
   stylePresets: STYLE_PRESETS,
 
@@ -89,7 +103,7 @@ export const store = createStore("agent0StudioStore", {
   // ------------------------------------------------------------------- form
   prompt: "",
   negativePrompt: "",
-  model: "z-image-turbo",
+  model: "",              // no model is pre-selected - the user picks one
   selectedModels: [],
   aspectRatio: "1:1",
   count: 1,
@@ -117,6 +131,7 @@ export const store = createStore("agent0StudioStore", {
   transparentBackground: false,
   showAdvanced: false,
   styleRefs: [],
+  maxRefsGlobal: 4,       // reference cap when the current model cannot use them
   // Reference workflow state: the picker is a first-class surface, not a
   // side door through the info modal.
   refPickerOpen: false,
@@ -136,6 +151,7 @@ export const store = createStore("agent0StudioStore", {
 
   // ------------------------------------------------------------- zoom / view
   zoom: 1,
+  panning: false,      // true while a left-drag pan is in progress
   fullView: false,
   fullViewFit: true,   // true = scale to screen, false = actual pixels
 
@@ -161,12 +177,57 @@ export const store = createStore("agent0StudioStore", {
   resizeWidth: 0,
   resizeHeight: 0,
 
+  // ----------------------------------------------------------------- AI edit
+  // The gateway /v1/image/edit endpoint takes one source image + a text
+  // instruction. A painted mask marks the area to change: the backend then
+  // sends only the masked crop and blends the answer back through the mask.
+  editModels: [],
+  editModel: "",
+  // Extra editing models run alongside the primary one: one paint/mask,
+  // several models, so mask and doodle results can be compared directly.
+  editExtras: [],
+  editInstruction: "",
+  editResolution: "",
+  maskOn: false,
+  brushSize: 48,
+  brushMode: "paint",
+  maskDirty: false,
+  softness: 8,
+  blendColor: true,
+  // Mask vs Doodle. Mask = only the painted area is reworked. Doodle = a
+  // COLOURED sketch is drawn over the picture and the model is told what each
+  // colour means ("a dog in the blue doodle, a bird in the green one").
+  paintMode: "mask",         // mask | doodle
+  doodleColor: "#3b82f6",
+  doodleOpacity: 0.9,
+  doodlePalette: [
+    "#ffffff", "#000000", "#ef4444", "#f97316", "#eab308",
+    "#22c55e", "#14b8a6", "#3b82f6", "#6366f1", "#8b5cf6",
+    "#d946ef", "#ec4899", "#f472b6", "#93c5fd", "#a3e635", "#fbbf24",
+  ],
+
   // ------------------------------------------------------------ text overlay
   textEdit: false,
   text: { x: 0.12, y: 0.12, sizeFrac: 0.06, value: "", color: "#ffffff",
-          font: "inter", stroke: 0, strokeColor: "#000000", align: "left", lineSpacing: 1.2 },
+          font: "inter", stroke: 0, strokeColor: "#000000", align: "left", valign: "top", lineSpacing: 1.2 },
   fontMenuOpen: false,
   starterMenuOpen: false,
+  downloadMenuOpen: false,
+  canvasDownloadOpen: false,
+  canvasDownloadStyle: "",
+  canvasDownloadPresets: [
+    { value: "web", label: "Web - JPEG, 2048px", hint: "Small, fast-loading JPEG" },
+    { value: "instagram", label: "Instagram - square 1080", hint: "Square 1080px JPEG" },
+    { value: "print", label: "Print - PNG 4096px", hint: "Full-resolution PNG" },
+    { value: "transparent", label: "Transparent - PNG with alpha", hint: "Keeps the transparent background" },
+    { value: "original", label: "Original - PNG, full size", hint: "Untouched full size" },
+  ],
+  downloadPresets: [
+    { value: "web", label: "Web - JPEG, 2048px", hint: "Small, fast-loading JPEG" },
+    { value: "instagram", label: "Instagram - square 1080", hint: "Square 1080px JPEG" },
+    { value: "print", label: "Print - PNG 4096px", hint: "Full-resolution PNG" },
+    { value: "original", label: "Original - PNG, full size", hint: "Untouched full size" },
+  ],
 
   // -------------------------------------------------------------------- crop
   cropMode: false,
@@ -180,11 +241,16 @@ export const store = createStore("agent0StudioStore", {
   libraryPages: 1,
   libraryLoadingMore: false,   // an infinite-scroll page request is in flight
   _libRestoreScroll: null,     // scroll offset to keep across a reload
+  _libRestoring: false,        // a reload is swapping the grid; ignore scroll events
   folder: "",
   project: "",          // "" = all projects
   nameKind: "",        // "project" | "folder"
   nameMode: "",        // "create" | "rename" | "delete"
   nameValue: "",
+  // Set when "+ New project…" / "+ New folder…" is picked from a batch
+  // dropdown: the images in the selection are filed/moved as soon as the
+  // inline name editor supplies a name. window.prompt is blocked here.
+  pendingBatch: null,   // {kind:"project"|"folder"}
   projects: [],         // [{id, name, count, created}]
   folderList: {},
   favoritesOnly: false,
@@ -209,10 +275,112 @@ export const store = createStore("agent0StudioStore", {
   compareOpen: false,
   compareBefore: null,   // {id, url, label} - chosen, not implied by history
   compareAfter: null,
-  comparePair: [],          // two library images opened side by side
-  compareBatch: [],         // every image shown in the Compare view
+  comparePair: [],          // first two of the batch, kept for legacy A/B use
+  compareBatch: [],         // every child image shown in the Compare view
   compareBatchPrompt: "",   // the prompt the batch came from
   compareSelected: [],      // ids ticked inside the Compare view
+  compareRefInfo: null,     // resolved reference image for this batch
+
+  stripRefInfo: null,       // resolved reference metadata for the strip
+
+  // Shared resolver: the image a list of generations was made FROM.
+  // The most-cited outside id wins; an id that is itself in the list is an
+  // ancestor result already on screen, not an outside reference.
+  _referenceFor(batch, info) {
+    const list = batch || [];
+    if (!list.length) return null;
+    const ids = new Set(list.map((i) => i.id).filter(Boolean));
+    const counts = new Map();
+    for (const item of list) {
+      const refs = new Set();
+      if (item.parent) refs.add(String(item.parent));
+      for (const r of item.ref_parents || []) if (r) refs.add(String(r));
+      for (const r of refs) {
+        if (ids.has(r)) continue;
+        counts.set(r, (counts.get(r) || 0) + 1);
+      }
+    }
+    if (!counts.size) return null;
+    const [refId, cited] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
+    // A reference belongs to the WHOLE batch only when more than half of its
+    // images cite it. A stray link (or a coincidence from prompt grouping)
+    // must never plant a REFERENCE card above an unrelated picture.
+    if (cited * 2 <= list.length) return null;
+    const known = info && info.id === refId ? info : null;
+    const lib = (this.library || []).find((x) => x.id === refId);
+    const meta = known || lib || {};
+    return {
+      id: refId,
+      url: `${MEDIA}?id=${refId}`,
+      thumb: meta.thumb || "",
+      label: meta.label || meta.prompt || "reference image",
+      model: meta.model || "",
+      settings: meta.settings || {},
+      width: meta.width, height: meta.height,
+      isReference: true,
+    };
+  },
+
+  // The reference image a batch was generated from. It is shown first in the
+  // compare view, framed, and can never be trashed while its children exist.
+  get compareReference() {
+    return this._referenceFor(this.compareBatch, this.compareRefInfo);
+  },
+
+  // The same reference, for the strip under the canvas.
+  get stripReference() {
+    return this._referenceFor(this.lastBatch, this.stripRefInfo);
+  },
+
+  // Children only: the strip already renders the reference as its own card.
+  get stripChildren() {
+    const ref = this.stripReference;
+    return (this.lastBatch || []).filter((b) => b && b.id && (!ref || b.id !== ref.id));
+  },
+
+  async _loadStripReference() {
+    const ref = this.stripReference;
+    if (!ref) { this.stripRefInfo = null; return; }
+    if (this.stripRefInfo && this.stripRefInfo.id === ref.id) return;
+    const lib = (this.library || []).find((x) => x.id === ref.id);
+    if (lib) { this.stripRefInfo = { ...lib, id: ref.id }; return; }
+    try {
+      const data = await this._call("asset_info", { id: ref.id });
+      if (data && data.asset) {
+        this.stripRefInfo = {
+          ...data.asset, id: ref.id,
+          label: data.asset.label || data.asset.prompt || "reference image",
+        };
+      }
+    } catch (err) { /* render the bare reference card */ }
+  },
+
+  // Cards actually rendered: the reference first, then the children.
+  get compareBatchCards() {
+    const ref = this.compareReference;
+    const kids = this.compareBatch || [];
+    return ref ? [ref, ...kids] : kids;
+  },
+
+  async _loadCompareReference() {
+    const ref = this.compareReference;
+    if (!ref) { this.compareRefInfo = null; return; }
+    if (this.compareRefInfo && this.compareRefInfo.id === ref.id) return;
+    const lib = (this.library || []).find((x) => x.id === ref.id);
+    if (lib) { this.compareRefInfo = { ...lib, id: ref.id }; return; }
+    try {
+      const data = await this._call("asset_info", { id: ref.id });
+      if (data && data.asset) {
+        this.compareRefInfo = {
+          ...data.asset, id: ref.id,
+          label: data.asset.label || data.asset.prompt || "reference image",
+        };
+      }
+    } catch (err) { /* render the bare reference card */ }
+  },
+  canDeleteLibraryItem(item) {
+    return !(item && Number(item.child_count || 0) > 0);
+  },
 
   // -------------------------------------------------------------------- chat
   chatMessages: [],
@@ -222,12 +390,18 @@ export const store = createStore("agent0StudioStore", {
   chatElapsedSec: 0,      // seconds since the current chat request started
   // A four-image batch at 2K is two sequential gateway calls, and at 4K it is
   // four; 90s fired while the render was still healthy and left a reply that
-  // arrived after the UI had already reported failure.
-  chatTimeoutMs: 240000,
+  // arrived after the UI had already reported failure. A multi-model batch
+  // ("10 different models") is ten calls in a row, so the ceiling is higher.
+  chatTimeoutMs: 480000,
   lastBatch: [],
   lastFailures: [],     // models that failed in the most recent run
 
   // -------------------------------------------------------------------- utils
+  // One id per run, stamped on every image the run saves: the only reliable
+  // way to regroup a batch later (the prompt alone is not an identity).
+  _newBatchId(prefix) {
+    return `${prefix || "b"}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  },
   _notify(kind, message) {
     if (kind === "error") toastFrontendError(message, "Agent0 Studio");
     else if (kind === "success") toastFrontendSuccess(message, "Agent0 Studio");
@@ -250,8 +424,8 @@ export const store = createStore("agent0StudioStore", {
   saveSettings() {
     try {
       const snapshot = {
-        model: this.model,
-        selectedModels: [this.model, ...(this.selectedModels || []).filter((id) => id !== this.model)],
+        editModel: this.editModel,
+        editExtras: this.editExtras,
         aspectRatio: this.aspectRatio,
         resolution: this.resolution,
         quality: this.quality,
@@ -291,16 +465,8 @@ export const store = createStore("agent0StudioStore", {
     }
     if (!saved || typeof saved !== "object") return false;
 
-    // Only apply values the current catalogue still recognises, so a stale
-    // setting can never put the UI into an impossible state.
-    if (saved.model && this.modelById(saved.model)) {
-      this.setPrimaryModel(saved.model);
-    }
-    const extras = (saved.selectedModels || []).filter((id) => this.modelById(id));
-    if (extras.length) {
-      const rest = extras.filter((id) => id !== this.model);
-      this.selectedModels = [this.model, ...rest];
-    }
+    // The image model is deliberately NOT restored: the studio starts with no
+    // model pre-selected and the user always chooses one explicitly.
     if (saved.aspectRatio && this.modelAspectRatios.includes(saved.aspectRatio)) {
       this.aspectRatio = saved.aspectRatio;
     }
@@ -322,7 +488,7 @@ export const store = createStore("agent0StudioStore", {
     if (["webp", "png", "jpg"].includes(saved.imageFormat)) {
       this.imageFormat = saved.imageFormat;
     }
-    if (saved.count) this.count = Math.max(1, Math.min(4, Number(saved.count) || 1));
+    if (saved.count) this.count = Math.max(1, Math.min(12, Number(saved.count) || 1));
     if (typeof saved.hideWatermark === "boolean") this.hideWatermark = saved.hideWatermark;
     if (typeof saved.safeMode === "boolean") this.safeMode = saved.safeMode;
     if (typeof saved.autoEnhance === "boolean") this.autoEnhance = saved.autoEnhance;
@@ -355,6 +521,15 @@ export const store = createStore("agent0StudioStore", {
       this.modelFilter = saved.modelFilter;
     }
     if (typeof saved.negativePrompt === "string") this.negativePrompt = saved.negativePrompt;
+    if (saved.editModel && (this.editModels || []).some((m) => m.id === saved.editModel)) {
+      this.editModel = saved.editModel;
+      this.syncEditDefaults();
+    }
+    if (Array.isArray(saved.editExtras)) {
+      this.editExtras = saved.editExtras.filter(
+        (id) => typeof id === "string" && (this.editModels || []).some((m) => m.id === id),
+      );
+    }
     return true;
   },
 
@@ -376,9 +551,24 @@ export const store = createStore("agent0StudioStore", {
     await this.loadLibrary(1);
     await this.loadFolders();
     this.ready = true;
+    this._startCatalogTimer();
+    // Owner comes back to the tab: refresh if the catalogue is older than half
+    // the refresh window (covers long-open tabs and sleep/resume).
+    if (!this._catalogVisBound && typeof document !== "undefined") {
+      this._catalogVisBound = true;
+      document.addEventListener("visibilitychange", () => {
+        try {
+          if (document.visibilityState !== "visible") return;
+          const age = (Date.now() / 1000) - (this.modelsFetchedAt || 0);
+          if (age > Math.max(60, Number(this.catalogRefreshSeconds) || 600) / 2) this.refreshModels(false);
+        } catch (err) { /* ignore */ }
+      });
+    }
   },
 
-  cleanup() {},
+  cleanup() {
+    if (catalogTimer) { clearInterval(catalogTimer); catalogTimer = null; }
+  },
 
   // -------------------------------------------------------------- shortcuts
   installShortcuts() {
@@ -399,6 +589,7 @@ export const store = createStore("agent0StudioStore", {
           if (this.infoAsset) { this.closeInfo(); event.preventDefault(); return; }
           if (this.cropMode) { this.cropMode = false; event.preventDefault(); return; }
           if (this.textEdit) { this.textEdit = false; event.preventDefault(); return; }
+          if (this.maskOn) { this.maskOn = false; event.preventDefault(); return; }
           if (this.compareMode) { this.compareMode = false; event.preventDefault(); return; }
           return;
         }
@@ -462,44 +653,115 @@ export const store = createStore("agent0StudioStore", {
   async loadModels() {
     try {
       const data = await this._call("models", {});
-      this.models = (data.image || []).filter((m) => !m.offline);
-      this.upscaleModels = data.upscale || [];
-      this.fonts = (data.fonts || []).filter((f) => f.available);
-      this.ensureFontFaces();
-      this.chatModelInfo = (data.chat_models || []).filter((m) => !m.offline);
-      this.chatModels = this.chatModelInfo.map((m) => m.id);
-      // Favourites and recents are persisted by id, so a model that leaves the
-      // catalogue has to be dropped or the filters silently shrink over time.
-      this.chatModelFavorites = this.chatModelFavorites.filter((id) => this.chatModels.includes(id));
-      this.chatRecentModels = this.chatRecentModels.filter((id) => this.chatModels.includes(id));
-      // Same pruning for the image selector: ids that left the catalogue would
-      // otherwise keep a Favourites filter permanently empty.
-      const imageIds = this.models.map((m) => m.id);
-      this.modelFavorites = (this.modelFavorites || []).filter((id) => imageIds.includes(id));
-      this.modelRecent = (this.modelRecent || []).filter((id) => imageIds.includes(id));
-      if (this.chatModels.length && !this.chatModels.includes(this.chatModel)) {
-        this.chatModel = this.chatModels[0];
-      }
-      const defaults = data.defaults || {};
-      let desired = "";
-      if (defaults.model && this.models.some((m) => m.id === defaults.model)) desired = defaults.model;
-      else if (this.models.length) desired = this.models[0].id;
-      if (defaults.chat_model) this.chatModel = defaults.chat_model;
-      this.model = "";
-      if (desired) {
-        const apply = () => {
-          this.model = desired;
-          if (!Array.isArray(this.selectedModels) || !this.selectedModels.length) {
-            this.selectedModels = [desired];
-          }
-          this.syncModelConstraints();
-        };
-        if (window.Alpine && window.Alpine.nextTick) window.Alpine.nextTick(apply);
-        else setTimeout(apply, 0);
-      }
+      this._applyCatalogue(data, { initial: true });
     } catch (err) {
       this._notify("error", `Could not load models: ${err.message}`);
     }
+  },
+
+  // Re-fetch the catalogue (refresh=true bypasses the gateway's in-memory
+  // cache). Newly released models appear automatically with their real
+  // constraints; the current selection is preserved when it still exists.
+  async refreshModels(manual = false) {
+    if (this.modelRefreshBusy) return;
+    this.modelRefreshBusy = true;
+    try {
+      const data = await this._call("models", { refresh: true });
+      this._applyCatalogue(data, { initial: false, announceNew: true });
+      if (manual) this._notify("success", `Models refreshed (${this.models.length} available)`);
+    } catch (err) {
+      if (manual) this._notify("error", `Model refresh failed: ${err.message}`);
+    } finally {
+      this.modelRefreshBusy = false;
+    }
+  },
+
+  _applyCatalogue(data, opts) {
+    const initial = !!(opts && opts.initial);
+    const announceNew = !!(opts && opts.announceNew);
+    const previousIds = new Set((this.models || []).map((m) => m.id));
+    this.editModels = (data.edit || []).filter((m) => !m.offline);
+    // Edit models live in the same main selector as image models. They are
+    // flagged is_edit: the run then attaches the reference (or canvas) image
+    // as the picture to edit and calls /v1/image/edit instead of generate.
+    const editTagged = this.editModels.map((m) => ({ ...m, is_edit: true }));
+    this.models = [...(data.image || []).filter((m) => !m.offline), ...editTagged];
+    this.upscaleModels = data.upscale || [];
+    if (!this.editModels.some((m) => m.id === this.editModel)) {
+      const usable = this.editModels.filter((m) => !m.unavailable);
+      const preferred = usable.find((m) => m.id === "flux-3-1-image-fast-edit")
+        || usable.find((m) => (((m.pricing || {}).inpaint) || {}).usd)
+        || usable[0] || this.editModels[0];
+      this.editModel = preferred ? preferred.id : "";
+    }
+    this.syncEditDefaults();
+    this.editExtras = (this.editExtras || []).filter((id) => this.editModels.some((m) => m.id === id));
+    this.fonts = (data.fonts || []).filter((f) => f.available);
+    this.ensureFontFaces();
+    this.chatModelInfo = (data.chat_models || []).filter((m) => !m.offline);
+    this.chatModels = this.chatModelInfo.map((m) => m.id);
+    // Favourites and recents are persisted by id, so a model that leaves the
+    // catalogue has to be dropped or the filters silently shrink over time.
+    this.chatModelFavorites = this.chatModelFavorites.filter((id) => this.chatModels.includes(id));
+    this.chatRecentModels = this.chatRecentModels.filter((id) => this.chatModels.includes(id));
+    // Same pruning for the image selector: ids that left the catalogue would
+    // otherwise keep a Favourites filter permanently empty.
+    const imageIds = this.models.map((m) => m.id);
+    this.modelFavorites = (this.modelFavorites || []).filter((id) => imageIds.includes(id));
+    this.modelRecent = (this.modelRecent || []).filter((id) => imageIds.includes(id));
+    if (this.chatModels.length && !this.chatModels.includes(this.chatModel)) {
+      this.chatModel = this.chatModels[0];
+    }
+    const defaults = data.defaults || {};
+    if (defaults.chat_model) this.chatModel = defaults.chat_model;
+    if (defaults.max_style_references) {
+      this.maxRefsGlobal = Math.max(1, Number(defaults.max_style_references) || 4);
+    }
+    if (defaults.catalog_refresh_seconds) {
+      this.catalogRefreshSeconds = Math.max(60, Number(defaults.catalog_refresh_seconds) || 600);
+    }
+    this.modelsFetchedAt = data.fetched_at || (Date.now() / 1000);
+
+    // Newly released models (an id we did not have before).
+    const fresh = [];
+    if (announceNew && previousIds.size) {
+      for (const m of this.models) {
+        if (!previousIds.has(m.id)) fresh.push(m);
+      }
+    }
+    this.newModels = fresh.map((m) => m.id);
+    if (fresh.length) {
+      this.newModelsNotice = `${fresh.length} new model(s): ${fresh.map((m) => m.name || m.id).slice(0, 4).join(", ")}${fresh.length > 4 ? "\u2026" : ""}`;
+      this._notify("success", this.newModelsNotice);
+    }
+
+    if (initial) {
+      // No model is pre-selected: the user picks one. The catalogue just loads.
+      this.model = "";
+      this.selectedModels = [];
+      this.syncModelConstraints();
+      return;
+    }
+    // Refresh: keep the selection when the model still exists. A selected
+    // model that was retired is dropped instead of replaced by a default, so
+    // the studio never silently picks a model for the user.
+    if (this.model && !this.modelById(this.model)) {
+      this.model = "";
+      this.selectedModels = [];
+    }
+    this.selectedModels = (this.selectedModels || []).filter((id) => this.modelById(id));
+    if (this.model && !this.selectedModels.includes(this.model)) {
+      this.selectedModels = [this.model, ...this.selectedModels];
+    }
+    this.syncModelConstraints();
+  },
+
+  _startCatalogTimer() {
+    if (catalogTimer) clearInterval(catalogTimer);
+    const ms = Math.max(60, Number(this.catalogRefreshSeconds) || 600) * 1000;
+    catalogTimer = setInterval(() => {
+      try { this.refreshModels(false); } catch (err) { /* auto refresh must never break */ }
+    }, ms);
   },
 
   modelById(id) {
@@ -531,6 +793,28 @@ export const store = createStore("agent0StudioStore", {
     return c.aspectRatios && c.aspectRatios.length ? c.aspectRatios : ASPECT_RATIOS;
   },
   get maxSteps() { return (((this.currentModel || {}).constraints || {}).steps || {}).max || 0; },
+  // --- per-model capability gates (the UI must never offer what the model
+  // cannot accept; the backend conform also strips these, this is the front
+  // line and the honest one).
+  // Only generation models take: style preset, negative prompt, seed, CFG,
+  // steps, watermark flag, auto-enhance. /v1/image/edit ignores all of them.
+  get showGenerationOptions() { return !this.isEditingModel; },
+  // /v1/image/edit has no quality parameter at all (only /image/multi-edit).
+  get supportsQualityControl() { return !this.isEditingModel && this.modelQualities.length > 0; },
+  // Reference strength is ignored by models where this flag is false (Luma).
+  get supportsReferenceStrength() {
+    const m = this.currentModel;
+    if (!m || m.is_edit) return false;
+    return !!(((m.constraints || {})).supportsStyleReferenceStrength);
+  },
+  // Transparent background needs PNG or WEBP output (Venice schema).
+  onTransparentChange(value) {
+    this.transparentBackground = !!value;
+    if (this.transparentBackground && this.imageFormat === "jpg") {
+      this.imageFormat = "png";
+      this._notify("info", "Transparent background needs PNG or WebP - output format switched to PNG");
+    }
+  },
   // Character limit per model. Several models can be selected in one run, so the
   // counter must not read the primary model alone: the strictest selected model
   // decides whether the prompt still fits, and each model's own limit is exposed
@@ -570,13 +854,46 @@ export const store = createStore("agent0StudioStore", {
     if (!limits.length) return this.modelPromptLimit(this.model);
     return Math.min(...limits.map((l) => l.limit));
   },
+  get negativePromptLimit() { return this.promptLimit; },
   get promptOverLimit() { return this.prompt.length > this.promptLimit; },
   get supportsTransparent() { return !!(((this.currentModel || {}).constraints || {}).supportsTransparentBackground); },
+  get isEditingModel() { return !!(this.currentModel && this.currentModel.is_edit); },
   get supportsStyleRefs() {
-    const c = ((this.currentModel || {}).constraints || {});
-    return !!(this.currentModel && this.currentModel.supports_style_references && c.maxStyleReferences);
+    const m = this.currentModel;
+    if (!m) return false;
+    // An editing model takes exactly one attached image: the picture to edit.
+    if (m.is_edit) return true;
+    const c = (m.constraints || {});
+    return !!(m.supports_style_references && c.maxStyleReferences);
   },
-  get maxStyleRefs() { return (((this.currentModel || {}).constraints || {}).maxStyleReferences) || 0; },
+  get maxStyleRefs() {
+    const m = this.currentModel;
+    if (m && m.is_edit) return this._editMaxInputs(m);
+    return (((m || {}).constraints || {}).maxStyleReferences) || 0;
+  },
+  // References are held independently of the selected model: they can be added
+  // at any time and each selected model later takes what it supports.
+  get refLimit() {
+    if (this.supportsStyleRefs) return this.maxStyleRefs;
+    return this.maxRefsGlobal || 4;
+  },
+  // How many images an edit model takes: maxInputImages from its constraints
+  // (Venice docs: 3 when the field is absent, 1 without combineImages).
+  _editMaxInputs(m) {
+    const c = (m && m.constraints) || {};
+    const cap = Number(c.maxInputImages || 0);
+    if (cap > 0) return Math.min(16, cap);
+    return c.combineImages === false ? 1 : 3;
+  },
+  // The attached images an editing model works on (all references, in order).
+  get editSourceRef() { return (this.styleRefs || [])[0] || null; },
+  get editSourceImages() {
+    const refs = (this.styleRefs || []).filter((r) => r && r.dataUrl);
+    if (refs.length) return refs.map((r) => ({ image: r.dataUrl, asset_id: r.assetId || undefined }));
+    const canvas = this.imageUrl || this.image;
+    if (canvas) return [{ image: canvas, asset_id: this.imageAssetId || undefined }];
+    return [];
+  },
 
   syncModelConstraints() {
     const res = this.modelResolutions, qua = this.modelQualities, ars = this.modelAspectRatios;
@@ -615,29 +932,31 @@ export const store = createStore("agent0StudioStore", {
     return [this.model, ...list.filter((id) => id !== this.model)].filter(Boolean);
   },
 
-  // Attached references pin the run to reference-capable models. A non-reference
-  // model is unselectable in the UI (isModelBlockedByRefs) and any attempt to
-  // bring one back in is refused by the store (_refBlocksModel).
-  isModelBlockedByRefs(id) {
-    if (!(this.styleRefs || []).length) return false;
+  // References are model-independent: they stay attached while the user picks
+  // any model. A reference-capable model uses them as style references, an
+  // editing model uses them as its source images, and a plain model cannot use
+  // them (generationBlockReason names it until it is removed or refs cleared).
+  refModelsFor(id) {
     const m = this.modelById(id);
-    return !!m && !this._modelRefs(m);
-  },
-
-  _refBlocksModel(id) {
-    if (!(this.styleRefs || []).length) return false;
-    const m = this.modelById(id);
-    if (!m) return false;
-    if (this._modelRefs(m)) return false;
-    this._notify("error", `${m.name || m.id} takes no references - clear the references first`);
-    return true;
+    return !!m && (this._modelRefs(m) || m.is_edit);
   },
 
   setPrimaryModel(id) {
-    if (!this.modelById(id)) return;
-    if (this._refBlocksModel(id)) return;
+    // Empty id clears the selection (the "Choose a model…" placeholder).
+    if (!id) {
+      this.model = "";
+      this.selectedModels = [];
+      this.syncModelConstraints();
+      return;
+    }
+    const target = this.modelById(id);
+    if (!target) return;
     const previous = this.model;
     this.model = id;
+    // An editing model takes up to its maxInputImages: drop any extra.
+    if (target.is_edit && (this.styleRefs || []).length > this.maxStyleRefs) {
+      this.styleRefs = this.styleRefs.slice(0, this.maxStyleRefs);
+    }
 
     let list = (this.selectedModels || []).filter((x) => this.modelById(x));
     if (!list.length) list = previous ? [previous] : [];
@@ -657,17 +976,15 @@ export const store = createStore("agent0StudioStore", {
     const list = [...this.activeModels];
     const at = list.indexOf(id);
     if (at >= 0) list.splice(at, 1); else {
-      if (this._refBlocksModel(id)) return;
       list.push(id);
     }
-    if (!list.length) list.push(this.model || "z-image-turbo");
+    // Deselecting the last model leaves NO model selected (no silent fallback).
     this.selectedModels = list;
-    if (!list.includes(this.model)) this.model = list[0];
+    if (!list.includes(this.model)) this.model = list[0] || "";
     this.syncModelConstraints();
   },
 
   removeModel(id) {
-    if ((this.selectedModels || []).length <= 1) return;
     this.toggleModel(id);
   },
 
@@ -677,7 +994,6 @@ export const store = createStore("agent0StudioStore", {
     const list = [...this.activeModels];
     if (!id || list.includes(id) || !this.modelById(id)) return;
     if (el) el.value = "";
-    if (this._refBlocksModel(id)) return;
     list.push(id);
     list.sort((a, b) => this.models.findIndex((m) => m.id === a) - this.models.findIndex((m) => m.id === b));
     this.selectedModels = list;
@@ -709,10 +1025,18 @@ export const store = createStore("agent0StudioStore", {
     }
     const flat = pricing.generation;
     if (flat && typeof flat.usd === "number") return flat.usd;
+    const inp = pricing.inpaint;
+    if (inp && typeof inp.usd === "number") return inp.usd;
     return null;
   },
 
-  get imageCount() { return Math.max(1, Math.min(4, Number(this.count) || 1)); },
+  // Up to 12 per model: the gateway takes 4 variants per call, so the backend
+  // splits a larger count into parallel batches (it runs 4-at-once already).
+  MAX_PER_MODEL: 12,
+  MAX_TOTAL_IMAGES: 32,   // backend cap in api/generate.py
+  MAX_SEED: 999999999,    // gateway rejects anything above this
+
+  get imageCount() { return Math.max(1, Math.min(this.MAX_PER_MODEL, Number(this.count) || 1)); },
   get totalImageCount() { return this.activeModels.length * this.imageCount; },
 
   get totalCostUsd() {
@@ -727,6 +1051,7 @@ export const store = createStore("agent0StudioStore", {
   },
 
   get costLabel() {
+    if (!this.activeModels.length) return "No model selected";
     const total = this.totalCostUsd;
     if (total === null) return "cost unavailable";
     const images = this.totalImageCount, models = this.activeModels.length;
@@ -734,12 +1059,54 @@ export const store = createStore("agent0StudioStore", {
       const per = models > 1 ? ` \u00b7 ${models} models` : "";
       return `${money(total)} total \u00b7 ${images} images${per}`;
     }
+    const primaryRec = this.modelById(this.model);
+    if (primaryRec && primaryRec.is_edit) return `${money(total)} per edit`;
     return `${money(total)} per image`;
+  },
+
+  // Rules the backend enforces. Blocking the button here (and saying why) means
+  // the user cannot click into an error: no over-cap run, no prompt longer
+  // than the strictest selected model allows.
+  get overTotalCap() { return this.totalImageCount > this.MAX_TOTAL_IMAGES; },
+  get generationBlockReason() {
+    if (!this.prompt.trim()) return "Write a prompt first";
+    if (!this.activeModels.length) return "Choose at least one model";
+    if (this.activeModels.some((id) => (this.modelById(id) || {}).is_edit) && !(this.styleRefs || []).length) {
+      return "Attach the image to edit (References → Upload / From library) or load it on the canvas";
+    }
+    if (this.promptOverLimit) {
+      return `Prompt is ${this.prompt.length} chars; the strictest selected model allows ${this.promptLimit}. Shorten it or drop that model.`;
+    }
+    if (this.overTotalCap) {
+      return `${this.activeModels.length} models x ${this.imageCount} images = ${this.totalImageCount}, over the ${this.MAX_TOTAL_IMAGES}-image cap per run. Lower the image count or remove a model.`;
+    }
+    return "";
   },
 
   // Deliberately NOT gated on `busy`: the whole point is to queue a new run
   // while previous ones are still rendering.
-  get canGenerate() { return this.prompt.trim().length > 0 && this.activeModels.length > 0; },
+  get canGenerate() { return !this.generationBlockReason; },
+
+  // References stay attached across model choices, so a selected model may take
+  // fewer of them (or none) than are attached. Say so before the run instead of
+  // failing it: the run still goes ahead and that model gets what it supports.
+  get refModelWarning() {
+    if (!(this.styleRefs || []).length) return "";
+    const chosen = this.activeModels.map((id) => this.modelById(id)).filter(Boolean);
+    const parts = [];
+    for (const m of chosen) {
+      const name = m.name || m.id;
+      if (m.is_edit) {
+        const cap = this._editMaxInputs(m);
+        if (this.styleRefs.length > cap) parts.push(`${name} uses the first ${cap}`);
+        continue;
+      }
+      const cap = ((m.constraints || {}).maxStyleReferences) || 0;
+      if (!this._modelRefs(m) || !cap) parts.push(`${name} ignores the references`);
+      else if (this.styleRefs.length > cap) parts.push(`${name} uses the first ${cap}`);
+    }
+    return parts.length ? parts.join(" · ") : "";
+  },
   get runningJobs() { return (this.jobs || []).length; },
   get jobsLabel() {
     const jobs = this.jobs || [];
@@ -750,6 +1117,8 @@ export const store = createStore("agent0StudioStore", {
   },
   get generateLabel() {
     const n = this.totalImageCount;
+    const primary = this.modelById(this.model);
+    if (primary && primary.is_edit) return n > 1 ? `Edit ${n} times` : "Edit image";
     return n > 1 ? `Generate ${n} images` : "Generate image";
   },
 
@@ -774,7 +1143,11 @@ export const store = createStore("agent0StudioStore", {
   },
 
   async generate() {
-    if (!this.canGenerate) return;
+    if (!this.canGenerate) {
+      const reason = this.generationBlockReason;
+      if (reason) this._notify("error", reason);
+      return;
+    }
     this.saveSettings();
     const seq = (this.jobSeq = (this.jobSeq || 0) + 1);
     const job = {
@@ -789,12 +1162,6 @@ export const store = createStore("agent0StudioStore", {
     this.busy = true;
     this.busyLabel = "Generating image";
     this.autoEnhanced = false;
-    // A run carrying references can only go to reference-capable models. This
-    // is the last line of defence in case the selection drifts after the refs
-    // were attached (restored settings, a manual chip add, a stale sync).
-    if ((this.styleRefs || []).length) {
-      this.pruneNonRefModels();
-    }
     // Snapshot every parameter this run needs. A second Generate started while
     // this one is awaiting would otherwise rewrite its prompt, models and
     // settings mid-flight, so the first result would not match what was asked.
@@ -805,9 +1172,18 @@ export const store = createStore("agent0StudioStore", {
       aspectRatio: this.aspectRatio,
       resolution: this.resolution,
       quality: this.quality,
-      steps: this.steps,
-      cfgScale: this.cfgScale,
-      seed: this.seed,
+      // Typed values can exceed what the gateway accepts; clamp before sending.
+      steps: this.maxSteps ? Math.max(1, Math.min(Number(this.steps) || 1, this.maxSteps)) : null,
+      // Documented ranges: cfg_scale 0 < x <= 20 (Venice schema).
+      cfgScale: (this.cfgScale === null || this.cfgScale === undefined || this.cfgScale === "")
+        ? null
+        : Math.max(0.1, Math.min(20, Number(this.cfgScale) || 7.5)),
+      seed: (() => {
+        if (this.seed === null || this.seed === undefined || this.seed === "") return null;
+        const n = Number(this.seed);
+        if (!Number.isFinite(n)) return null;
+        return Math.max(0, Math.min(this.MAX_SEED, Math.trunc(n)));
+      })(),
       stylePreset: this.stylePreset,
       loraStrength: this.loraStrength,
       imageCount: this.imageCount,
@@ -816,22 +1192,31 @@ export const store = createStore("agent0StudioStore", {
       transparent: this.supportsTransparent && this.transparentBackground,
       imageFormat: this.imageFormat || "webp",
       chatModel: this.chatModel,
+      // Editing models work on the attached images (all references, up to the
+      // model's maxInputImages) or, when nothing is attached, the canvas.
+      editSources: this.activeModels.some((id) => (this.modelById(id) || {}).is_edit)
+        ? this.editSourceImages
+        : [],
+      canvasImage: this.image || null,
+      canvasAssetId: this.imageAssetId || null,
+      batch: this._newBatchId("g"),
       // asset_id rides along so the saved child record can point back at the
       // library images that shaped it (the gateway only needs the bytes).
-      styleRefs: this.supportsStyleRefs
-        ? this.styleRefs.map((r) => ({
-          image: r.dataUrl,
-          strength: Math.min(1, Math.max(0.1, Number(r.strength) || 0.5)),
-          asset_id: r.assetId || undefined,
-        }))
-        : [],
+      // References go to every model in the run; the client trims or drops
+      // them per model that cannot take that many.
+      styleRefs: (this.styleRefs || []).filter((r) => r && r.dataUrl).map((r) => ({
+        image: r.dataUrl,
+        strength: Math.min(1, Math.max(0.1, Number(r.strength) || 0.5)),
+        asset_id: r.assetId || undefined,
+      })),
     };
     job.label = (run.prompt || "").trim().slice(0, 60);
     try {
       // Optional pre-pass: short prompts benefit from added detail. Unlike
       // Venice's version this keeps the enhanced text visible and undoable.
       const raw = (run.prompt || "").trim();
-      if (this.autoEnhance && raw.length > 0 && raw.length < this.enhanceThreshold) {
+      const isEditRun = run.models.some((id) => (this.modelById(id) || {}).is_edit);
+      if (!isEditRun && this.autoEnhance && raw.length > 0 && raw.length < this.enhanceThreshold) {
         this.busyLabel = "Enhancing prompt";
         job.phase = "Enhancing prompt";
         try {
@@ -857,11 +1242,19 @@ export const store = createStore("agent0StudioStore", {
       }
       const refs = run.styleRefs;
       const models = run.models;
+      const editSources = run.editSources || [];
+      const editImages = editSources.map((s) => s.image).filter(Boolean);
+      const editAssets = editSources.map((s) => s.asset_id || '');
       const data = await this._call("generate", {
         model: models[0],
         models,
+        batch: run.batch,
         prompt: run.prompt,
         style_references: refs.length ? refs : undefined,
+        source_images: editImages.length ? editImages : undefined,
+        source_image: editImages[0] || undefined,
+        source_asset_ids: editImages.length ? editAssets : undefined,
+        source_asset_id: editAssets[0] || undefined,
         negative_prompt: run.negativePrompt,
         aspect_ratio: run.aspectRatio,
         resolution: run.resolution,
@@ -888,7 +1281,12 @@ export const store = createStore("agent0StudioStore", {
         id: img.id,
         url: img.url || `${MEDIA}?id=${img.id}`,
         model: img.model || "",
+        settings: img.settings || {},
         width: img.width, height: img.height,
+        prompt: img.prompt || run.prompt || "",
+        parent: img.parent || "",
+        ref_parents: img.ref_parents || [],
+        batch: img.batch || run.batch || "",
       }));
       // Overlapping runs must not fight over the canvas: the most recently
       // started job owns it, so a slow older run cannot yank the view away.
@@ -903,6 +1301,7 @@ export const store = createStore("agent0StudioStore", {
         this.lastBatch = [...batch, ...(this.lastBatch || [])];
       }
       await this.loadLibrary(1);
+      this._loadStripReference();
       if (seq >= (this.canvasSeq || 0) && images.length > 1) {
         this.openCompareForBatch(this.lastBatch, run.prompt);
       }
@@ -967,6 +1366,33 @@ export const store = createStore("agent0StudioStore", {
       };
       probe.src = dataUrl;
     } catch (err) { /* ignore */ }
+  },
+
+  // Empty the canvas without touching the conversation. Until now the only way
+  // to get rid of the picture was deleting the asset from the library, which
+  // also removed it for good. Clearing resets every piece of image state so
+  // the Image tab and the chat both see a genuinely empty canvas.
+  clearCanvas() {
+    if (!this.image) return;
+    this.image = null;
+    this.imageUrl = null;
+    this.imageAssetId = null;
+    this.imageWidth = 0;
+    this.imageHeight = 0;
+    this.hasAlpha = false;
+    this.currentAsset = null;
+    this.adjustBase = null;
+    this.lastSeed = null;
+    this.cropMode = false;
+    this.compareMode = false;
+    this.maskOn = false;
+    this.maskDirty = false;
+    this.previousImage = null;
+    this.undoStack = [];
+    this.redoStack = [];
+    this.appliedAdjust = { ...ADJUST_NEUTRAL };
+    this.resetAdjust();
+    this._notify("info", "Canvas cleared");
   },
 
   measureDisplay() {
@@ -1063,17 +1489,28 @@ export const store = createStore("agent0StudioStore", {
   },
 
   // Pickers: choose any image from the last batch or the visible library page.
+  // The reference image the batch came from is listed FIRST and marked, so it is
+  // never buried among the children and is obvious at a glance.
   get compareChoices() {
-    const batch = (this.lastBatch || []).map((b) => ({
-      id: b.id, label: b.label || b.model || b.id, model: b.model || "",
-      thumb: b.thumb || "", source: "batch",
-    }));
+    const ref = this.compareReference;
+    const batch = (this.lastBatch || [])
+      .filter((b) => b && b.id && (!ref || b.id !== ref.id))
+      .map((b) => ({
+        id: b.id, label: b.label || b.model || b.id, model: b.model || "",
+        thumb: b.thumb || "", source: "batch",
+      }));
     const seen = new Set(batch.map((b) => b.id));
+    if (ref) seen.add(ref.id);
     const library = (this.library || [])
       .filter((i) => i.id && !seen.has(i.id))
       .map((i) => ({ id: i.id, label: i.label || i.prompt || i.id, model: i.model || "",
         thumb: i.thumb || "", source: "library" }));
-    return [...batch, ...library];
+    const first = ref ? [{
+      id: ref.id, label: (ref.label || "reference image") + " (reference)",
+      model: ref.model || "", thumb: ref.thumb || "", source: "reference",
+      isReference: true,
+    }] : [];
+    return [...first, ...batch, ...library];
   },
 
   // Visual picking: choose which slot the next thumbnail click fills.
@@ -1160,13 +1597,18 @@ export const store = createStore("agent0StudioStore", {
 
   // ------------------------------------------- compare two library images
   get canCompareSelection() {
-    return (this.selection || []).length === 2;
+    return (this.selection || []).length >= 2;
+  },
+
+  get compareSelectionLabel() {
+    const n = (this.selection || []).length;
+    return n >= 2 ? `Compare ${n}` : "Compare";
   },
 
   async openCompare() {
-    const ids = (this.selection || []).slice(0, 2);
-    if (ids.length !== 2) {
-      this._notify("info", "Pick exactly two images to compare");
+    const ids = (this.selection || []);
+    if (ids.length < 2) {
+      this._notify("info", "Pick at least two images to compare");
       return;
     }
     this.comparePair = ids.map((id) => {
@@ -1176,12 +1618,16 @@ export const store = createStore("agent0StudioStore", {
         url: `${MEDIA}?id=${id}`,
         label: item.label || item.prompt || id,
         model: item.model || "",
+        settings: item.settings || {},
         width: item.width, height: item.height,
         prompt: item.prompt || "",
         bytes: item.bytes, mime: item.mime,
+        parent: item.parent || "",
+        ref_parents: item.ref_parents || [],
       };
     });
     this.compareBatch = this.comparePair;
+    this._loadCompareReference();
     this.compareBatchPrompt = this.comparePair[0] && this.comparePair[0].prompt || "";
     this.compareSelected = [];
     this.compareOpen = true;
@@ -1199,6 +1645,42 @@ export const store = createStore("agent0StudioStore", {
   // The strip under the canvas only knows the LAST run. The library keeps
   // every image with its prompt, so the same comparison can be reopened at
   // any time - after Clear, after a reload, after a week.
+  // Every image of ONE run by its run id - the exact batch, no guessing.
+  async fetchRunBatch(batchId) {
+    const id = String(batchId || "").trim();
+    if (!id) return [];
+    try {
+      const data = await this._call("library", {
+        action: "list", page: 1, per_page: 120, sort: "newest", batch: id,
+      });
+      return (data.items || []).filter((it) => String(it.batch || "") === id).map((it) => ({
+        id: it.id,
+        url: `${MEDIA}?id=${it.id}`,
+        label: it.label || it.prompt || it.id,
+        model: it.model || "",
+        settings: it.settings || {},
+        prompt: it.prompt || "",
+        width: it.width, height: it.height,
+        parent: it.parent || "",
+        ref_parents: it.ref_parents || [],
+        batch: it.batch || "",
+        child_count: it.child_count || 0,
+      }));
+    } catch (err) { return []; }
+  },
+
+  // Legacy images predate run ids. Group them by prompt AND lineage: a
+  // generation and an edit that merely share wording are never one batch.
+  _legacySameRun(own, other) {
+    if (!own || !other || other.id === own.id) return false;
+    const p1 = String(own.prompt || "").trim();
+    const p2 = String(other.prompt || "").trim();
+    if (!p1 || p1 !== p2) return false;
+    const isEdit = (x) => x.kind === "edit" || x.kind === "ai_edit" || x.kind === "chat_edit" || x.op === "ai_edit";
+    if (isEdit(own) !== isEdit(other)) return false;
+    return String(own.parent || "") === String(other.parent || "");
+  },
+
   async fetchPromptBatch(prompt) {
     const text = String(prompt || "").trim();
     if (!text) return [];
@@ -1218,9 +1700,15 @@ export const store = createStore("agent0StudioStore", {
         url: `${MEDIA}?id=${it.id}`,
         label: it.label || it.prompt || it.id,
         model: it.model || "",
+        settings: it.settings || {},
         prompt: it.prompt || text,
         width: it.width, height: it.height,
         favorite: !!it.favorite,
+        parent: it.parent || "",
+        ref_parents: it.ref_parents || [],
+        batch: it.batch || "",
+        kind: it.kind || "", op: it.op || "",
+        child_count: it.child_count || 0,
       }));
     } catch (err) {
       this._notify("error", `Compare: ${err.message}`);
@@ -1229,11 +1717,21 @@ export const store = createStore("agent0StudioStore", {
   },
 
   async openCompareBatch(source) {
-    const prompt = String((source && (source.prompt || "")) || this.prompt || "").trim();
-    if (!prompt) { this._notify("info", "This image has no prompt to match"); return; }
-    const items = await this.fetchPromptBatch(prompt);
+    const src = source || {};
+    const prompt = String(src.prompt || this.prompt || "").trim();
+    const srcBatch = String(src.batch || "").trim();
+    if (!prompt && !srcBatch) { this._notify("info", "This image has no prompt to match"); return; }
+    let items = [];
+    if (srcBatch) {
+      items = await this.fetchRunBatch(srcBatch);
+    } else if (prompt) {
+      // Legacy image with no run id: only its own lineage class counts. A
+      // generation and an edit that merely share wording are not one batch.
+      const own = { id: src.id, prompt, kind: src.kind || "", op: src.op || "", parent: src.parent || "" };
+      items = (await this.fetchPromptBatch(prompt)).filter((it) => it.id === own.id || this._legacySameRun(own, it));
+    }
     if (items.length < 2) {
-      this._notify("info", "No other image shares this prompt yet");
+      this._notify("info", "No other image shares this run yet");
       return;
     }
     this.compareBatch = items;
@@ -1250,11 +1748,19 @@ export const store = createStore("agent0StudioStore", {
       url: b.url || `${MEDIA}?id=${b.id}`,
       label: b.label || b.prompt || b.model || b.id,
       model: b.model || "",
+      settings: b.settings || {},
       prompt: prompt || b.prompt || "",
       width: b.width, height: b.height,
+      parent: b.parent || "",
+      ref_parents: b.ref_parents || [],
+      batch: b.batch || "",
+      child_count: b.child_count || 0,
     }));
-    if (items.length < 2) return;
     this.compareBatch = items;
+    this._loadCompareReference();
+    // With a reference image on screen, a single child is still a comparison
+    // (reference vs child). Without one, two images are needed.
+    if (items.length < 2 && !this.compareReference) return;
     this.compareBatchPrompt = prompt || "";
     this.compareSelected = [];
     this.comparePair = items.slice(0, 2);
@@ -1272,6 +1778,12 @@ export const store = createStore("agent0StudioStore", {
     return String(this.confirmKind || "").indexOf("compare_") === 0;
   },
 
+  // The strip sits above the canvas, so a confirm raised from it renders inside
+  // the strip instead of down in the library panel.
+  get stripConfirmOpen() {
+    return String(this.confirmKind || "").indexOf("strip_") === 0;
+  },
+
   toggleComparePick(id) {
     if (!id) return;
     const list = [...(this.compareSelected || [])];
@@ -1287,7 +1799,7 @@ export const store = createStore("agent0StudioStore", {
   clearComparePicks() { this.compareSelected = []; },
 
   // Keep the ticked images, send every other image of this batch to the trash.
-  async keepComparePicks(confirmed) {
+  async keepComparePicks(confirmed, kind) {
     if (this.libraryBusy) { this._notify("info", "Another library action is still running"); return; }
     const keep = new Set(this.compareSelected || []);
     if (!keep.size) { this._notify("info", "Tick the images you want to keep first"); return; }
@@ -1295,19 +1807,19 @@ export const store = createStore("agent0StudioStore", {
       .filter((i) => i.id && !keep.has(i.id)).map((i) => i.id);
     if (!trash.length) { this._notify("info", "Nothing to delete - every image is ticked"); return; }
     if (!confirmed) {
-      this.askConfirm("compare_keep",
+      this.askConfirm(kind || "compare_keep",
         `Keep ${keep.size} and move the other ${trash.length} to the trash?`, { trash });
       return;
     }
     await this._trashCompareIds(trash, `Kept ${keep.size}; ${trash.length} sent to the trash`);
   },
 
-  async deleteComparePicks(confirmed) {
+  async deleteComparePicks(confirmed, kind) {
     if (this.libraryBusy) { this._notify("info", "Another library action is still running"); return; }
     const ids = [...(this.compareSelected || [])];
     if (!ids.length) { this._notify("info", "Tick the images you want to delete first"); return; }
     if (!confirmed) {
-      this.askConfirm("compare_trash", `Move ${ids.length} image(s) to the trash?`, { trash: ids });
+      this.askConfirm(kind || "compare_trash", `Move ${ids.length} image(s) to the trash?`, { trash: ids });
       return;
     }
     await this._trashCompareIds(ids, `${ids.length} image(s) sent to the trash`);
@@ -1331,8 +1843,24 @@ export const store = createStore("agent0StudioStore", {
   async _trashCompareIds(ids, message) {
     this.libraryBusy = true;
     try {
-      await this._call("library", { action: "batch", verb: "trash", ids });
-      const gone = new Set(ids);
+      let blocked = [];
+      try {
+        const data = await this._call("library", { action: "batch", verb: "trash", ids });
+        blocked = (data && data.blocked) || [];
+      } catch (err) {
+        // The backend refuses a reference image that still has children; fall
+        // back to deleting one at a time so the rest of the batch still goes.
+        blocked = [];
+        for (const id of ids) {
+          try {
+            await this._call("library", { action: "delete", id });
+          } catch (inner) {
+            if (inner.message && /child/i.test(inner.message)) blocked.push(id);
+            else throw inner;
+          }
+        }
+      }
+      const gone = new Set(ids.filter((id) => !blocked.includes(id)));
       this.compareBatch = (this.compareBatch || []).filter((i) => !gone.has(i.id));
       this.compareSelected = (this.compareSelected || []).filter((id) => !gone.has(id));
       // Keep the strip under the canvas truthful: a trashed image must not
@@ -1341,7 +1869,7 @@ export const store = createStore("agent0StudioStore", {
       await this.reloadLibrary();
       if (this.trashOpen) await this.loadTrash();
       this._notify("success", message);
-      if ((this.compareBatch || []).length < 2) this.closeCompare();
+      if ((this.compareBatch || []).length < 2 && !this.compareReference) this.closeCompare();
     } catch (err) {
       this._notify("error", err.message);
     } finally {
@@ -1354,14 +1882,27 @@ export const store = createStore("agent0StudioStore", {
   // the same triage as the full compare view instead of only Clear. It is
   // rebuilt from lastBatch on demand rather than seeded reactively, so nothing
   // writes state while Alpine is evaluating it.
+  // Compare only the ticked images from the strip in the full-size view.
+  compareStripPicks() {
+    const picked = new Set(this.compareSelected || []);
+    const pickedItems = (this.lastBatch || []).filter((b) => b && b.id && picked.has(b.id));
+    if (pickedItems.length < 2) {
+      this._notify("info", "Tick at least two images to compare");
+      return;
+    }
+    this.openCompareForBatch(pickedItems, (pickedItems[0] && pickedItems[0].prompt) || this.prompt);
+  },
+
   seedCompareFromStrip() {
     const items = (this.lastBatch || []).filter((b) => b && b.id).map((b) => ({
       id: b.id,
       url: b.url || `${MEDIA}?id=${b.id}`,
       label: b.label || b.model || b.id,
       model: b.model || "",
+      settings: b.settings || {},
       prompt: b.prompt || this.prompt || "",
       width: b.width, height: b.height,
+      parent: b.parent || "", ref_parents: b.ref_parents || [], batch: b.batch || "",
     }));
     if (!items.length) return [];
     this.compareBatch = items;
@@ -1378,13 +1919,13 @@ export const store = createStore("agent0StudioStore", {
   async keepStripPicks(confirmed) {
     if (!this.stripPickedCount) { this._notify("info", "Tick the images you want to keep first"); return; }
     this.seedCompareFromStrip();
-    await this.keepComparePicks(confirmed);
+    await this.keepComparePicks(confirmed, "strip_keep");
   },
 
   async deleteStripPicks(confirmed) {
     if (!this.stripPickedCount) { this._notify("info", "Tick the images you want to delete first"); return; }
     this.seedCompareFromStrip();
-    await this.deleteComparePicks(confirmed);
+    await this.deleteComparePicks(confirmed, "strip_trash");
   },
 
   loadCompareSide(item) {
@@ -1503,6 +2044,472 @@ export const store = createStore("agent0StudioStore", {
   toggleFullViewFit() { this.fullViewFit = !this.fullViewFit; },
   closeFullView() { this.fullView = false; },
 
+  // Background click closes the full size viewer, unless it was the tail end
+  // of a drag-pan (releasing the mouse over the backdrop must not close it).
+  closeFullViewBg() {
+    if (this._panMovedAt && Date.now() - this._panMovedAt < 250) return;
+    this.closeFullView();
+  },
+
+  // Left-click drag panning for any scrollable image box (the canvas wrap
+  // and the full size viewer). Works by driving scrollLeft / scrollTop, so it
+  // stays in sync with the scrollbars and never fights the zoom transform.
+  startCanvasPan(evt) {
+    if (!evt || evt.button !== 0 || evt.defaultPrevented) return;
+    const wrap = evt.currentTarget;
+    if (!wrap) return;
+    const t = evt.target;
+    if (t && t.closest && t.closest(".vs-mask, .vs-crop-overlay, .vs-text-overlay, .vs-compare-divider, .vs-ab-stage, button, input, select, a, label")) return;
+    if (this.cropMode) return;
+    const maxX = wrap.scrollWidth - wrap.clientWidth;
+    const maxY = wrap.scrollHeight - wrap.clientHeight;
+    if (maxX <= 1 && maxY <= 1) return;   // nothing to pan, leave clicks alone
+    const sx = evt.clientX, sy = evt.clientY;
+    const left0 = wrap.scrollLeft, top0 = wrap.scrollTop;
+    this.panning = true;
+    let moved = false;
+    const move = (e) => {
+      wrap.scrollLeft = Math.max(0, Math.min(maxX, left0 - (e.clientX - sx)));
+      wrap.scrollTop = Math.max(0, Math.min(maxY, top0 - (e.clientY - sy)));
+      if (Math.abs(e.clientX - sx) > 2 || Math.abs(e.clientY - sy) > 2) moved = true;
+      if (e.cancelable) e.preventDefault();
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      this.panning = false;
+      if (moved) this._panMovedAt = Date.now();
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+    evt.preventDefault();
+  },
+
+  // ----------------------------------------------------------------- AI edit
+  syncEditDefaults() {
+    const m = this.editModelInfo;
+    const res = (((m || {}).constraints || {}).resolutions) || [];
+    if (res.length) {
+      if (!res.includes(this.editResolution)) {
+        this.editResolution = (m.constraints || {}).defaultResolution || res[0];
+      }
+    } else {
+      this.editResolution = "";
+    }
+  },
+
+  get editModelInfo() {
+    return (this.editModels || []).find((m) => m.id === this.editModel) || null;
+  },
+  get editModelUnavailable() { return !!(this.editModelInfo && this.editModelInfo.unavailable); },
+  editModelOptionLabel(m) {
+    if (!m) return "";
+    const price = (m.pricing && m.pricing.inpaint && typeof m.pricing.inpaint.usd === "number")
+      ? ` · $${m.pricing.inpaint.usd}` : "";
+    return `${m.name || m.id}${price}${m.unavailable ? " · unavailable" : ""}`;
+  },
+  get editResolutions() {
+    return (((this.editModelInfo || {}).constraints || {}).resolutions) || [];
+  },
+  get editPromptLimit() {
+    return (((this.editModelInfo || {}).constraints || {}).promptCharacterLimit) || 32000;
+  },
+  get editModelLabel() {
+    const m = this.editModelInfo;
+    return m ? (m.name || m.id) : (this.editModel || "");
+  },
+  editUnitCost(modelId) {
+    const m = (this.editModels || []).find((x) => x.id === (modelId || this.editModel)) || this.editModelInfo;
+    if (!m) return null;
+    const pricing = m.pricing || {};
+    const constraints = m.constraints || {};
+    const res = this.editResolutions.includes(this.editResolution)
+      ? this.editResolution
+      : (constraints.defaultResolution || (constraints.resolutions || [])[0]);
+    if (res && pricing.resolutions && pricing.resolutions[res] && typeof pricing.resolutions[res].usd === "number") {
+      return pricing.resolutions[res].usd;
+    }
+    const flat = pricing.inpaint;
+    if (flat && typeof flat.usd === "number") return flat.usd;
+    if (pricing.resolutions) {
+      const first = Object.values(pricing.resolutions)[0];
+      if (first && typeof first.usd === "number") return first.usd;
+    }
+    return null;
+  },
+  get editCostLabel() {
+    const c = this.editUnitCost(this.editModel);
+    return c === null ? "" : `${money(c)} per edit`;
+  },
+  get editWillMask() { return this.maskOn && this.maskDirty; },
+  get canAiEdit() {
+    const usable = this.activeEditModels.some((id) => {
+      const m = (this.editModels || []).find((x) => x.id === id);
+      return m && !m.unavailable;
+    });
+    return !!this.image && usable
+      && !!(this.editInstruction || "").trim() && !this.busy;
+  },
+  get editBlockReason() {
+    if (this.editModelUnavailable) return "This editing model is flagged unavailable by the gateway - pick another one";
+    return "";
+  },
+
+  // -------------------------------------------------- mask / doodle brush
+  // The paint canvas sits over the picture at the image's natural size.
+  //  * mask mode:   the ALPHA channel is the mask (the colour is only a tint)
+  //  * doodle mode: the RGBA pixels ARE the sketch, exactly as drawn, so the
+  //                 colours carry meaning for the prompt.
+  setPaintMode(mode) {
+    const target = mode === "doodle" ? "doodle" : "mask";
+    // Clicking the mode that is already painting turns the mask/doodle off.
+    if (this.maskOn && this.paintMode === target) {
+      this.toggleMask();
+      return;
+    }
+    const changed = this.paintMode !== target;
+    this.paintMode = target;
+    if (this.paintMode === "doodle" && this.brushMode !== "paint" && this.brushMode !== "erase") {
+      this.brushMode = "paint";
+    }
+    if (changed && this.maskDirty) {
+      // Mask and doodle share one stroke layer and an edit can only use one of
+      // them, so switching modes cannot keep the old strokes.
+      this._clearStrokes();
+      this._notify("info", "Mask and doodle cannot be combined - the earlier strokes were cleared. Use one or the other per edit.");
+    }
+    if (!this.maskOn && this.image) this.toggleMask();
+  },
+
+  setDoodleColor(color) {
+    if (typeof color === "string" && color) this.doodleColor = color;
+    this.brushMode = "paint";
+  },
+
+  _strokeUndo() {
+    if (!this._strokeSnaps) this._strokeSnaps = [];
+    return this._strokeSnaps;
+  },
+
+  // Snapshot the paint canvas before a stroke starts so undo can restore it.
+  _pushStrokeUndo() {
+    const canvas = this.ensureMaskCanvas();
+    if (!canvas) return;
+    try {
+      const stack = this._strokeUndo();
+      stack.push(canvas.toDataURL("image/png"));
+      if (stack.length > 12) stack.shift();
+    } catch (err) { /* ignore */ }
+  },
+
+  async undoStroke() {
+    const stack = this._strokeUndo();
+    const snap = stack.pop();
+    if (!snap) { this._notify("info", "Nothing to undo"); return; }
+    const canvas = this.ensureMaskCanvas();
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    await new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => { ctx.clearRect(0, 0, canvas.width, canvas.height); ctx.drawImage(img, 0, 0); resolve(); };
+      img.onerror = () => resolve();
+      img.src = snap;
+    });
+    this.maskDirty = stack.length > 0 ? this._canvasHasInk() : false;
+  },
+
+  _canvasHasInk() {
+    const canvas = document.getElementById("vs-mask-canvas");
+    if (!canvas) return false;
+    try {
+      const data = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+      for (let i = 3; i < data.length; i += 400) if (data[i] > 8) return true;
+    } catch (err) { /* ignore */ }
+    return false;
+  },
+
+  ensureMaskCanvas() {
+    const canvas = document.getElementById("vs-mask-canvas");
+    if (!canvas) return null;
+    const img = document.querySelector(".vs-canvas-stack img");
+    const w = (img && img.naturalWidth) || this.imageWidth || 0;
+    const h = (img && img.naturalHeight) || this.imageHeight || 0;
+    if (!w || !h) return null;
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+      canvas.getContext("2d").clearRect(0, 0, w, h);
+      this.maskDirty = false;
+      this._lastPoint = null;
+    }
+    return canvas;
+  },
+
+  // Called from the canvas image @load: a new picture invalidates the mask.
+  syncMaskCanvas() {
+    this.maskDirty = false;
+    this._lastPoint = null;
+    const canvas = document.getElementById("vs-mask-canvas");
+    if (!canvas) return;
+    const w = this.imageWidth || 0;
+    const h = this.imageHeight || 0;
+    if (!w || !h) return;
+    canvas.width = w;
+    canvas.height = h;
+    canvas.getContext("2d").clearRect(0, 0, w, h);
+  },
+
+  toggleMask() {
+    if (!this.image) { this._notify("error", "Load or generate an image first"); return; }
+    this.cropMode = false;
+    this.textEdit = false;
+    this.maskOn = !this.maskOn;
+    if (this.maskOn) {
+      const run = () => { this.ensureMaskCanvas(); this.measureDisplay(); };
+      if (window.Alpine && window.Alpine.nextTick) window.Alpine.nextTick(run);
+      else setTimeout(run, 0);
+    } else {
+      this._painting = false;
+      this._lastPoint = null;
+    }
+  },
+
+  _clearStrokes() {
+    const canvas = this.ensureMaskCanvas();
+    if (canvas) canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
+    this.maskDirty = false;
+    this._lastPoint = null;
+    this._strokeSnaps = [];
+  },
+
+  clearMask() {
+    this._clearStrokes();
+    this._notify("info", this.paintMode === "doodle" ? "Doodle cleared" : "Mask cleared");
+  },
+
+  _maskPoint(evt) {
+    const canvas = document.getElementById("vs-mask-canvas");
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    return {
+      x: (evt.clientX - rect.left) * (canvas.width / rect.width),
+      y: (evt.clientY - rect.top) * (canvas.height / rect.height),
+      scale: canvas.width / rect.width,
+    };
+  },
+
+  maskDown(evt) {
+    if (!this.maskOn) return;
+    const canvas = this.ensureMaskCanvas();
+    if (!canvas) return;
+    this._painting = true;
+    this._lastPoint = null;
+    this._pushStrokeUndo();
+    try { canvas.setPointerCapture(evt.pointerId); } catch (err) { /* ignore */ }
+    this._paint(evt);
+    evt.preventDefault();
+  },
+  maskMove(evt) {
+    if (!this.maskOn || !this._painting) return;
+    this._paint(evt);
+  },
+  maskUp(evt) {
+    this._painting = false;
+    this._lastPoint = null;
+    const canvas = document.getElementById("vs-mask-canvas");
+    if (canvas && evt && evt.pointerId !== undefined) {
+      try { canvas.releasePointerCapture(evt.pointerId); } catch (err) { /* ignore */ }
+    }
+  },
+
+  _paint(evt) {
+    const canvas = document.getElementById("vs-mask-canvas");
+    if (!canvas) return;
+    const p = this._maskPoint(evt);
+    if (!p) return;
+    const ctx = canvas.getContext("2d");
+    const radius = Math.max(1, (Number(this.brushSize) || 48) / 2 * p.scale);
+    ctx.globalCompositeOperation = this.brushMode === "erase" ? "destination-out" : "source-over";
+    // Mask is one tint (the alpha is the mask). Doodle uses the chosen colour
+    // at full opacity so the model can tell the strokes apart by colour.
+    const ink = this.paintMode === "doodle" ? (this.doodleColor || "#3b82f6") : "rgb(255,80,120)";
+    ctx.fillStyle = ink;
+    ctx.strokeStyle = ink;
+    ctx.globalAlpha = this.paintMode === "doodle" ? 1 : 1;
+    ctx.lineWidth = radius * 2;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+    ctx.fill();
+    if (this._lastPoint) {
+      ctx.beginPath();
+      ctx.moveTo(this._lastPoint.x, this._lastPoint.y);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+    }
+    this._lastPoint = p;
+    this.maskDirty = true;
+  },
+
+  get maskDataUrl() {
+    const canvas = document.getElementById("vs-mask-canvas");
+    return canvas ? canvas.toDataURL("image/png") : null;
+  },
+
+  // Every editing model a tool run will use: the primary first, then extras.
+  get activeEditModels() {
+    const ids = [];
+    for (const id of [this.editModel, ...(this.editExtras || [])]) {
+      if (id && (this.editModels || []).some((m) => m.id === id) && !ids.includes(id)) ids.push(id);
+    }
+    return ids;
+  },
+  get editExtrasInfo() {
+    return this.activeEditModels
+      .filter((id) => id !== this.editModel)
+      .map((id) => (this.editModels || []).find((m) => m.id === id))
+      .filter(Boolean);
+  },
+  get editModelChoices() {
+    const used = new Set(this.activeEditModels);
+    return (this.editModels || []).filter((m) => !used.has(m.id) && !m.unavailable);
+  },
+  addEditModel(id) {
+    const mid = String(id || "").trim();
+    if (!mid || mid === this.editModel || (this.editExtras || []).includes(mid)) return;
+    if (!(this.editModels || []).some((m) => m.id === mid)) return;
+    this.editExtras = [...(this.editExtras || []), mid];
+    this.saveSettings();
+  },
+  addEditModelFromSelect(event) {
+    const el = event && event.target;
+    if (el) { this.addEditModel(el.value); el.value = ""; }
+  },
+  removeEditModel(id) {
+    this.editExtras = (this.editExtras || []).filter((x) => x !== id);
+    this.saveSettings();
+  },
+  // Make a model the primary one (its constraints drive resolution/limits).
+  setEditPrimary(id) {
+    if (!id || !(this.editModels || []).some((m) => m.id === id)) return;
+    const prev = this.editModel;
+    this.editModel = id;
+    this.editExtras = (this.editExtras || []).filter((x) => x !== id && x !== prev);
+    if (prev && prev !== id && (this.editModels || []).some((m) => m.id === prev)) {
+      this.editExtras = [prev, ...this.editExtras];
+    }
+    this.syncEditDefaults();
+    this.saveSettings();
+  },
+
+  async aiEdit() {
+    if (!this.image) { this._notify("error", "Load or generate an image first"); return; }
+    if (this.busy) { this._notify("info", "Another operation is still running"); return; }
+    const prompt = (this.editInstruction || "").trim();
+    if (!prompt) { this._notify("error", "Describe the change you want"); return; }
+    const models = this.activeEditModels.filter((id) => {
+      const m = (this.editModels || []).find((x) => x.id === id);
+      return m && !m.unavailable;
+    });
+    if (!models.length) {
+      this._notify("error", this.editModelUnavailable
+        ? "This editing model is flagged unavailable by the gateway - pick another one"
+        : "Choose an AI editing model");
+      return;
+    }
+    const masked = this.maskOn && this.maskDirty;
+    const maskPng = masked ? this.maskDataUrl : null;
+    const paintMode = this.paintMode === "doodle" ? "doodle" : "mask";
+    const batchId = this._newBatchId("e");
+    const sourceId = this.imageAssetId || "";
+    const sourceImage = this.image;
+    this.snapshot();
+    this.busy = true;
+    this.busyLabel = masked
+      ? (paintMode === "doodle" ? "Applying doodle edit" : "Applying AI patch")
+      : "AI editing image";
+    try {
+      // ONE mask/doodle, several models at once: each gets the same source and
+      // the same strokes, so the results are directly comparable.
+      const calls = models.map((modelId) => {
+        const m = (this.editModels || []).find((x) => x.id === modelId) || {};
+        const payload = {
+          action: "ai_edit",
+          image: sourceImage,
+          source_asset_id: sourceId || undefined,
+          batch: batchId,
+          prompt,
+          model: modelId,
+          format: this.imageFormat || "webp",
+          softness: this.softness,
+          blend_color: paintMode === "doodle" ? false : this.blendColor,
+          safe_mode: this.safeMode,
+          paint_mode: paintMode,
+        };
+        const res = (((m.constraints || {}).resolutions) || []);
+        if (res.length && res.includes(this.editResolution)) payload.resolution = this.editResolution;
+        else if (res.length) payload.resolution = (m.constraints || {}).defaultResolution || res[0];
+        if (masked && maskPng) payload.mask = maskPng;
+        return this._call("edit", payload).then(
+          (data) => ({ modelId, data }),
+          (err) => ({ modelId, error: err && err.message ? err.message : String(err) }),
+        );
+      });
+      const settled = await Promise.all(calls);
+      const ok = settled.filter((r) => r && r.data);
+      const bad = settled.filter((r) => r && r.error);
+      this.maskOn = false;
+      this.maskDirty = false;
+      this._strokeSnaps = [];
+      if (!ok.length) throw new Error(bad[0] ? bad[0].error : "The edit returned no image");
+      const batch = ok.map((r) => {
+        const a = r.data.asset || {};
+        return {
+          id: a.id,
+          url: r.data.url || a.url || r.data.image,
+          model: a.model || r.modelId,
+          settings: a.settings || {},
+          prompt: a.prompt || prompt,
+          parent: a.parent || sourceId || "",
+          ref_parents: a.ref_parents || [],
+          batch: a.batch || batchId,
+          width: r.data.width, height: r.data.height,
+          label: a.label || prompt,
+        };
+      }).filter((b) => b.id && b.url);
+      if (batch.length) {
+        this.lastBatch = batch;
+        this.compareBatchPrompt = prompt;
+        this.compareSelected = [];
+        this.setImage(batch[0].url, { ...(ok[0].data.asset || {}), op: "ai_edit" });
+        this.adjustBase = this.image;
+        this.resetAdjust();
+      } else {
+        this.setImage(ok[0].data.url || ok[0].data.image, { ...(ok[0].data.asset || {}), op: "ai_edit" });
+      }
+      await this.loadLibrary(1);
+      this._loadStripReference();
+      if (batch.length > 1) this.openCompareForBatch(batch, prompt);
+      const mm = ok[0].data.meta || {};
+      const applied = mm.doodle ? "doodle" : (mm.masked ? "masked patch" : "full image");
+      if (bad.length) {
+        this._notify("error", `${bad.length} of ${settled.length} model(s) failed - `
+          + bad.map((b) => `${b.modelId}: ${b.error}`).join("; "));
+      }
+      this._notify("success", batch.length > 1
+        ? `${batch.length} edit models applied (${applied})`
+        : `AI edit applied (${applied})`);
+    } catch (err) {
+      this._notify("error", err.message);
+    } finally {
+      this.busy = false;
+      this.busyLabel = "";
+    }
+  },
+
   // ------------------------------------------------------------------- edits
   async runEdit(action, extra) {
     if (!this.image) { this._notify("error", "Load or generate an image first"); return; }
@@ -1511,7 +2518,12 @@ export const store = createStore("agent0StudioStore", {
     this.busy = true;
     this.busyLabel = action.replace(/_/g, " ");
     try {
-      const payload = Object.assign({ action, image: this.image, format: this.imageFormat || "webp" }, extra || {});
+      const editRunBatch = this._newBatchId("x");
+      const payload = Object.assign({
+        action, image: this.image, format: this.imageFormat || "webp",
+        source_asset_id: this.imageAssetId || undefined,
+        batch: editRunBatch,
+      }, extra || {});
       const data = await this._call("edit", payload);
       const baked = action === "adjust";
       const src = data.url || data.image;
@@ -1524,6 +2536,10 @@ export const store = createStore("agent0StudioStore", {
         };
       }
       await this.loadLibrary(1);
+      const newAsset = data.asset || null;
+      if (newAsset && newAsset.id && action !== "adjust") {
+        this.syncBatchForAsset({ ...newAsset, url: src });
+      }
       this._notify("success", `${action.replace(/_/g, " ")} applied`);
     } catch (err) {
       this._notify("error", err.message);
@@ -1597,6 +2613,7 @@ export const store = createStore("agent0StudioStore", {
   // ---------------------------------------------------------------- crop tool
   toggleCrop() {
     this.textEdit = false;
+    this.maskOn = false;
     this.cropMode = !this.cropMode;
     if (this.cropMode) this.measureDisplay();
   },
@@ -1644,23 +2661,55 @@ export const store = createStore("agent0StudioStore", {
   // ---------------------------------------------------------------- text tool
   toggleText() {
     this.cropMode = false;
+    this.maskOn = false;
     this.textEdit = !this.textEdit;
     if (this.textEdit) this.measureDisplay();
   },
 
   get textFontPx() { return Math.max(8, (this.text.sizeFrac || 0.06) * (this.displayW || 320)); },
   get textSizePct() { return Math.round((this.text.sizeFrac || 0) * 1000) / 10; },
+
+  // Live preview of the outline: the backend stroke is in full-resolution
+  // pixels, so scale it by the same factor as the preview font.
+  get textStrokePx() {
+    const s = Number(this.text && this.text.stroke) || 0;
+    if (s <= 0) return 0;
+    const W = this.imageWidth || 1024;
+    const dW = this.displayW || 320;
+    return Math.max(0, (s * (dW / W)) * 2);
+  },
   set textSizePct(value) { this.text.sizeFrac = Math.min(0.6, Math.max(0.01, (Number(value) || 6) / 100)); },
 
   get textAnchorTransform() {
     const align = (this.text && this.text.align) || "left";
-    if (align === "center") return "translateX(-50%)";
-    if (align === "right") return "translateX(-100%)";
-    return "none";
+    const valign = (this.text && this.text.valign) || "top";
+    const parts = [];
+    if (align === "center") parts.push("translateX(-50%)");
+    else if (align === "right") parts.push("translateX(-100%)");
+    if (valign === "middle") parts.push("translateY(-50%)");
+    else if (valign === "bottom") parts.push("translateY(-100%)");
+    return parts.length ? parts.join(" ") : "none";
   },
 
   setTextAlign(value) {
     this.text.align = ["left", "center", "right"].includes(value) ? value : "left";
+  },
+
+  setTextValign(value) {
+    this.text.valign = ["top", "middle", "bottom"].includes(value) ? value : "top";
+  },
+
+  // Centre the whole text box on the image (and set the alignment that makes
+  // the anchor point land on the middle of the block).
+  centerTextOnImage(axis) {
+    if (axis === "h" || axis === "both") {
+      this.text.x = 0.5;
+      this.text.align = "center";
+    }
+    if (axis === "v" || axis === "both") {
+      this.text.y = 0.5;
+      this.text.valign = "middle";
+    }
   },
 
   get textPreviewFontFamily() { return this.fontFamilyFor((this.text && this.text.font) || "inter"); },
@@ -1698,6 +2747,7 @@ export const store = createStore("agent0StudioStore", {
       stroke: Number(this.text.stroke) || 0,
       stroke_color: this.text.strokeColor || "#000000",
       align: this.text.align || "left",
+      valign: this.text.valign || "top",
       line_spacing: Number(this.text.lineSpacing) || 1.2,
     });
   },
@@ -1751,7 +2801,12 @@ export const store = createStore("agent0StudioStore", {
     this.ensureFontFaces();
   },
 
-  get canAddRef() { return this.supportsStyleRefs && this.styleRefs.length < this.maxStyleRefs; },
+  // An editing model holds exactly one reference (the picture to edit), so
+  // choosing another one REPLACES it instead of being refused at 1/1.
+  get refReplaceMode() { return this.maxStyleRefs === 1; },
+  get canAddRef() {
+    return this.styleRefs.length < this.refLimit || (this.supportsStyleRefs && this.refReplaceMode);
+  },
 
   // Models that can take references, newest-first is not meaningful here, so
   // keep catalogue order and let the UI label them.
@@ -1761,7 +2816,11 @@ export const store = createStore("agent0StudioStore", {
     );
   },
   get refModelLabel() {
-    const names = this.refModelOptions.map((m) => m.name || m.id);
+    // Editing models take references too (as the picture(s) to edit), so name
+    // both families - the hint must not send the user to style models only.
+    const names = [...this.refModelOptions, ...(this.editModels || [])]
+      .map((m) => m.name || m.id)
+      .filter((name, i, all) => all.indexOf(name) === i);
     return names.length ? names.join(", ") : "none available";
   },
 
@@ -1770,24 +2829,24 @@ export const store = createStore("agent0StudioStore", {
     const files = Array.from((evt.target && evt.target.files) || []);
     if (evt.target) evt.target.value = "";
     if (!files.length) return;
-    if (!this.supportsStyleRefs) {
-      this._notify("error", `This model takes no references - switch to ${this.refModelLabel}`);
-      return;
-    }
-    // A reference narrows the run to reference-capable models only.
-    const droppedRefUpload = this.pruneNonRefModels();
-    if (droppedRefUpload.length) {
-      this._notify("info", `Removed ${droppedRefUpload.join(", ")} - no reference support`);
+    // References are independent of the model: add them now and let the user
+    // pick a reference-capable or editing model afterwards.
+    const limit = this.refLimit;
+    const replace = this.supportsStyleRefs && this.refReplaceMode;
+    if (replace && files.length > 1) {
+      this._notify("info", "This model takes one image - only the first file is used");
     }
     let added = 0;
     for (const file of files) {
-      if (this.styleRefs.length >= this.maxStyleRefs) break;
+      if (!replace && this.styleRefs.length >= limit) break;
+      if (replace && added >= 1) break;
       const reader = new FileReader();
       reader.onload = () => {
-        if (this.styleRefs.length >= this.maxStyleRefs) {
-          this._notify("info", `${this.maxStyleRefs} references is the limit for this model`);
+        if (!replace && this.styleRefs.length >= limit) {
+          this._notify("info", `${limit} references is the limit`);
           return;
         }
+        if (replace) this.styleRefs = [];
         this.styleRefs.push({
           id: Math.random().toString(36).slice(2, 9),
           dataUrl: String(reader.result),
@@ -1798,8 +2857,8 @@ export const store = createStore("agent0StudioStore", {
       reader.readAsDataURL(file);
       added += 1;
     }
-    if (added > this.maxStyleRefs) {
-      this._notify("info", `Only ${this.maxStyleRefs} reference(s) fit - extra files ignored`);
+    if (!replace && added > limit) {
+      this._notify("info", `Only ${limit} reference(s) fit - extra files ignored`);
     }
   },
 
@@ -1825,15 +2884,14 @@ export const store = createStore("agent0StudioStore", {
     });
   },
 
-  // Add one library image as a reference, switching model first when needed.
+  // Add one library image as a reference. The model is left alone: the user
+  // chooses the reference-capable or editing model afterwards.
   async addRefFromLibrary(item) {
     if (!item || !item.id) return;
-    if (!this.supportsStyleRefs) {
-      const switched = await this.enableStyleRefs();
-      if (!switched) { this._notify("error", "No available model accepts references"); return; }
-    }
-    if (this.styleRefs.length >= this.maxStyleRefs) {
-      this._notify("info", `${this.maxStyleRefs} references is the limit for this model`);
+    const limit = this.refLimit;
+    const replaceLib = this.supportsStyleRefs && this.refReplaceMode;
+    if (!replaceLib && this.styleRefs.length >= limit) {
+      this._notify("info", `${limit} references is the limit`);
       return;
     }
     if ((this.styleRefs || []).some((r) => r.assetId === item.id)) {
@@ -1850,6 +2908,7 @@ export const store = createStore("agent0StudioStore", {
         reader.onerror = () => reject(new Error("Could not read the image"));
         reader.readAsDataURL(blob);
       });
+      if (replaceLib) this.styleRefs = [];
       this.styleRefs.push({
         id: Math.random().toString(36).slice(2, 9),
         assetId: item.id,
@@ -1857,11 +2916,7 @@ export const store = createStore("agent0StudioStore", {
         strength: 1,
         label: item.label || item.prompt || "library image",
       });
-      const droppedLibRef = this.pruneNonRefModels();
-      if (droppedLibRef.length) {
-        this._notify("info", `Removed ${droppedLibRef.join(", ")} - no reference support`);
-      }
-      this._notify("success", `Added as reference (${this.styleRefs.length}/${this.maxStyleRefs})`);
+      this._notify("success", `Added as reference (${this.styleRefs.length}/${limit})`);
     } catch (err) {
       this._notify("error", err.message);
     }
@@ -1872,9 +2927,13 @@ export const store = createStore("agent0StudioStore", {
     const ids = [...(this.selection || [])];
     if (!ids.length) { this._notify("info", "Select images in the library first"); return; }
     const items = (this.library || []).filter((i) => ids.includes(i.id));
-    for (const item of items) {
-      if (this.styleRefs.length >= this.maxStyleRefs) break;
-      await this.addRefFromLibrary(item);
+    if (this.supportsStyleRefs && this.refReplaceMode) {
+      if (items.length) await this.addRefFromLibrary(items[0]);
+    } else {
+      for (const item of items) {
+        if (this.styleRefs.length >= this.refLimit) break;
+        await this.addRefFromLibrary(item);
+      }
     }
     this.selection = [];
   },
@@ -1931,55 +2990,21 @@ export const store = createStore("agent0StudioStore", {
     );
   },
 
-  // A reference can only be sent to a model that accepts one, so every other
-  // selected model has to go - leaving them chipped in would queue runs that
-  // cannot possibly use the reference and fail at the gateway.
-  pruneNonRefModels() {
-    const capable = new Set(this.styleRefModels.map((m) => m.id));
-    const before = this.activeModels;
-    const keep = before.filter((id) => capable.has(id));
-    const dropped = before.filter((id) => !capable.has(id));
-    if (!dropped.length) return [];
-    const next = keep.length ? keep : [this.model].filter((id) => capable.has(id));
-    if (!next.length) return [];
-    this.selectedModels = next;
-    if (!next.includes(this.model)) this.model = next[0];
-    this.syncModelConstraints();
-    return dropped.map((id) => this.modelLabel(id));
-  },
-
-  // Only a handful of models accept references, so a dead button is worse than
-  // switching to one that works and saying so.
-  async enableStyleRefs() {
-    const capable = this.styleRefModels;
-    if (!capable.length) return false;
-    const already = capable.find((m) => this.activeModels.includes(m.id));
-    const target = already || capable[0];
-    const wasSupports = this.supportsStyleRefs;
-    if (!wasSupports) this.setPrimaryModel(target.id);
-    // Attaching a reference narrows the run to reference-capable models only.
-    const dropped = this.pruneNonRefModels();
-    if (!wasSupports) {
-      this._notify("info", `Switched to ${target.name || target.id} to use style references`);
-    }
-    if (dropped.length) {
-      this._notify("info", `Removed ${dropped.join(", ")} - no reference support`);
-    }
-    return true;
-  },
-
   async useAsStyleRef(item) {
     const id = (item && item.id) || this.infoAsset && this.infoAsset.id;
     if (!id) return;
-    if (!this.supportsStyleRefs) {
-      const switched = await this.enableStyleRefs();
-      if (!switched) {
-        this._notify("error", "No available model accepts style references");
-        return;
-      }
+    // Just add it as a reference - the model is NOT switched and nothing is
+    // pruned. The user chooses the reference or editing model(s) afterwards.
+    const limit = this.refLimit;
+    const replaceUse = this.supportsStyleRefs && this.refReplaceMode;
+    if (!replaceUse && (this.styleRefs || []).length >= limit) {
+      this._notify("info", `Up to ${limit} reference(s) can be attached`);
+      return;
     }
-    if ((this.styleRefs || []).length >= this.maxStyleRefs) {
-      this._notify("info", `This model allows ${this.maxStyleRefs} reference(s)`);
+    if ((this.styleRefs || []).some((r) => r.assetId === id)) {
+      this._notify("info", "That image is already a reference");
+      this.closeInfo();
+      this.tab = "image";
       return;
     }
     try {
@@ -1994,6 +3019,7 @@ export const store = createStore("agent0StudioStore", {
         reader.onerror = () => reject(new Error("Could not read the image"));
         reader.readAsDataURL(blob);
       });
+      if (replaceUse) this.styleRefs = [];
       this.styleRefs.push({
         id: Math.random().toString(36).slice(2, 9),
         assetId: id,
@@ -2001,13 +3027,9 @@ export const store = createStore("agent0StudioStore", {
         strength: 1,
         label: (item && (item.label || item.prompt)) || "library image",
       });
-      const droppedUseRef = this.pruneNonRefModels();
-      if (droppedUseRef.length) {
-        this._notify("info", `Removed ${droppedUseRef.join(", ")} - no reference support`);
-      }
       this.closeInfo();
       this.tab = "image";
-      this._notify("success", `Added as style reference (${this.styleRefs.length}/${this.maxStyleRefs})`);
+      this._notify("success", `Added as reference (${this.styleRefs.length}/${limit}) - pick a reference-capable or editing model to use it`);
     } catch (err) {
       this._notify("error", err.message);
     }
@@ -2042,12 +3064,26 @@ export const store = createStore("agent0StudioStore", {
 
   // ------------------------------------------------------- batch export
   async batchExport(preset) {
+    this.downloadMenuOpen = false;
     const ids = [...(this.selection || [])];
     if (!ids.length) { this._notify("info", "Select images first"); return; }
-    this._notify("success", `Exporting ${ids.length} image(s) as ${preset}`);
+    const mode = preset || "web";
+    // More than two images would fire a separate save prompt per file, so the
+    // server packs them into one archive and the browser asks exactly once.
+    if (ids.length > 2) {
+      const link = document.createElement("a");
+      link.href = `${MEDIA}?ids=${ids.map(encodeURIComponent).join(",")}&preset=${encodeURIComponent(mode)}`;
+      link.download = "";
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      this._notify("info", `Zipping ${ids.length} image(s) as ${mode}...`);
+      return;
+    }
+    this._notify("success", `Exporting ${ids.length} image(s) as ${mode}`);
     for (const id of ids) {
       const link = document.createElement("a");
-      link.href = `${MEDIA}?id=${id}&preset=${encodeURIComponent(preset || "web")}`;
+      link.href = `${MEDIA}?id=${id}&preset=${encodeURIComponent(mode)}`;
       link.download = "";
       document.body.appendChild(link);
       link.click();
@@ -2110,8 +3146,14 @@ export const store = createStore("agent0StudioStore", {
 
   async enhancePrompt(kind) {
     if (kind !== "describe" && !this.prompt.trim()) { this._notify("error", "Write a prompt first"); return; }
-    this.busy = true;
-    this.busyLabel = kind === "describe" ? "Reading image" : "Improving prompt";
+    if (this.promptBusy) return;
+    this.promptBusy = true;
+    // Only own the shared busy flag when no generation is in flight, so a
+    // prompt edit can neither block on nor clear the generation spinner.
+    if (!(this.genActive > 0)) {
+      this.busy = true;
+      this.busyLabel = kind === "describe" ? "Reading image" : "Improving prompt";
+    }
     try {
       const data = await this._call("prompt", {
         action: kind, prompt: this.prompt,
@@ -2128,8 +3170,11 @@ export const store = createStore("agent0StudioStore", {
     } catch (err) {
       this._notify("error", err.message);
     } finally {
-      this.busy = false;
-      this.busyLabel = "";
+      this.promptBusy = false;
+      if (!(this.genActive > 0)) {
+        this.busy = false;
+        this.busyLabel = "";
+      }
     }
   },
 
@@ -2192,13 +3237,12 @@ export const store = createStore("agent0StudioStore", {
       this.libraryTotal = data.total || 0;
       this.libraryPage = data.page || 1;
       this.libraryPages = data.pages || 1;
-      if (!wantAppend && (data.page || 1) === 1) {
-        // A fresh filter/sort starts at the top; a reload keeps its place.
-        const keep = this._libRestoreScroll;
-        this._libRestoreScroll = null;
+      if (!wantAppend && (data.page || 1) === 1 && this._libRestoreScroll == null) {
+        // A fresh filter/sort starts at the top. reloadLibrary sets
+        // _libRestoreScroll itself and restores by anchor after the swap.
         requestAnimationFrame(() => {
           const g = document.querySelector('.vs-grid[data-lib-grid]');
-          if (g) g.scrollTop = keep != null ? keep : 0;
+          if (g) g.scrollTop = 0;
         });
       }
       this.folderList = data.folders || this.folderList;
@@ -2231,7 +3275,7 @@ export const store = createStore("agent0StudioStore", {
   // bottom edge is reached so scrolling never stalls.
   onLibraryScroll(ev) {
     const el = ev && ev.target;
-    if (!el) return;
+    if (!el || this._libRestoring) return;
     const remaining = el.scrollHeight - el.scrollTop - el.clientHeight;
     if (remaining <= Math.max(240, el.clientHeight * 0.8)) this.libraryLoadMore();
   },
@@ -2239,12 +3283,88 @@ export const store = createStore("agent0StudioStore", {
   // Re-fetch every page currently loaded (after a delete / move), so an
   // infinitely scrolled grid keeps its position instead of collapsing to page 1.
   async reloadLibrary() {
+    // One atomic swap. Page-by-page loading shrank the grid to 40 items in
+    // between, and the browser clamped scrollTop there - which is what made
+    // the grid jump when an image was deleted. Instead: remember the top
+    // visible card, fetch every page already loaded into one array, assign it
+    // once, then put that same card back at the same offset.
     const target = Math.max(1, this.libraryPage || 1);
-    const g = document.querySelector('.vs-grid[data-lib-grid]');
-    this._libRestoreScroll = g ? g.scrollTop : null;
-    await this.loadLibrary(1);
-    for (let p = 2; p <= Math.min(target, this.libraryPages || 1); p++) {
-      await this.loadLibrary(p, true);
+    const grid = document.querySelector('.vs-grid[data-lib-grid]');
+    let anchorId = "", anchorOffset = 0;
+    if (grid) {
+      const gTop = grid.getBoundingClientRect().top;
+      for (const el of grid.querySelectorAll(".vs-thumb[data-id]")) {
+        const r = el.getBoundingClientRect();
+        if (r.bottom > gTop + 1) {
+          anchorId = el.getAttribute("data-id") || "";
+          anchorOffset = r.top - gTop;
+          break;
+        }
+      }
+    }
+    const seq = ++this._libSeq;
+    this._libRestoreScroll = 0;   // suppress the fresh-filter reset in loadLibrary
+    this._libRestoring = true;
+    try {
+      const payloadBase = {
+        action: "list", per_page: 40,
+        favorites: this.favoritesOnly, sort: this.sortOrder, q: this.libraryQuery || "",
+      };
+      if (this.folder) payloadBase.folder = this.folder;
+      if (this.project) payloadBase.project = this.project;
+      let pages = target, first = null;
+      const all = [];
+      const seen = new Set();
+      for (let p = 1; p <= pages; p++) {
+        const data = await this._call("library", { ...payloadBase, page: p });
+        if (seq !== this._libSeq) return;
+        if (p === 1) {
+          first = data;
+          pages = Math.min(target, data.pages || 1);
+        }
+        for (const item of (data.items || [])) {
+          if (item && item.id && !seen.has(item.id)) { seen.add(item.id); all.push(item); }
+        }
+      }
+      if (!first || seq !== this._libSeq) return;
+      this.library = all;
+      this.libraryTotal = first.total || 0;
+      this.libraryPage = pages;
+      this.libraryPages = first.pages || 1;
+      this.folderList = first.folders || this.folderList;
+      if (this.folder && !(this.folder in this.folderList)) this.folder = "";
+      if (Array.isArray(first.projects)) this.projects = first.projects;
+      if (this.project && !(first.projects || []).some((p) => p.id === this.project)) this.project = "";
+      this.trashCount = first.trash_count || 0;
+      this.duplicateCount = first.duplicate_count || 0;
+
+      const restore = () => {
+        const el = document.querySelector('.vs-grid[data-lib-grid]');
+        if (!el) return;
+        if (anchorId) {
+          const card = el.querySelector(`.vs-thumb[data-id="${anchorId}"]`);
+          if (card) {
+            const delta = (card.getBoundingClientRect().top - el.getBoundingClientRect().top) - anchorOffset;
+            el.scrollTop = Math.max(0, el.scrollTop + delta);
+            return;
+          }
+        }
+        // Anchor card was the one deleted: stay at the same row as the card
+        // that now occupies the spot, i.e. keep the pixels where they are.
+      };
+      requestAnimationFrame(() => {
+        restore();
+        requestAnimationFrame(() => {
+          restore();
+          this._libRestoring = false;
+          this._libRestoreScroll = null;
+        });
+      });
+    } catch (err) {
+      if (seq === this._libSeq) this._notify("error", `Library: ${err.message}`);
+    } finally {
+      if (seq === this._libSeq) { this.libraryLoadingMore = false; }
+      setTimeout(() => { this._libRestoring = false; this._libRestoreScroll = null; }, 400);
     }
   },
 
@@ -2262,13 +3382,13 @@ export const store = createStore("agent0StudioStore", {
   // ------------------------------------------------------ batch -> project
   async batchProject(projectId) {
     if (projectId === "__new__") {
-      const entered = (window.prompt("New project name") || "").trim();
-      if (!entered) return;
-      try {
-        const made = await this._call("library", { action: "create_project", name: entered });
-        projectId = (made.project && made.project.id) || "";
-        await this.loadProjects();
-      } catch (err) { this._notify("error", err.message); return; }
+      // window.prompt is silently blocked in this WebUI (measured: returns null
+      // in ~10 ms), so the "+ New project…" entry used to do nothing. Collect
+      // the name in the inline editor and remember the pending batch, so the
+      // selected images are still filed once the project exists.
+      this.openNameEditor("project", "create");
+      this.pendingBatch = { kind: "project" };
+      return;
     }
     const ids = [...(this.selection || [])];
     if (!ids.length) { this._notify("info", "Select images first"); return; }
@@ -2295,13 +3415,11 @@ export const store = createStore("agent0StudioStore", {
   async batchFolder(name) {
     let folder = String(name || "").trim();
     if (folder === "__new__") {
-      const entered = (window.prompt("New folder name") || "").trim();
-      if (!entered) return;
-      try {
-        const made = await this._call("library", { action: "create_folder", name: entered });
-        folder = (made.folder || entered).trim();
-        this.folderList = made.folders || this.folderList;
-      } catch (err) { this._notify("error", err.message); return; }
+      // Same window.prompt trap as "+ New project…": use the inline editor
+      // and finish the move once the folder has a name.
+      this.openNameEditor("folder", "create");
+      this.pendingBatch = { kind: "folder" };
+      return;
     }
     const ids = [...(this.selection || [])];
     if (!ids.length) { this._notify("info", "Select images first"); return; }
@@ -2329,17 +3447,31 @@ export const store = createStore("agent0StudioStore", {
   // makes you press Generate again and hope for variety.
   async makeVariations(times) {
     const rounds = Math.max(1, Math.min(6, Number(times) || 4));
+    if (!this.model) { this._notify("error", "Choose a model first"); return; }
     if (!this.prompt.trim()) { this._notify("error", "Write a prompt first"); return; }
+    if (this.promptOverLimit) {
+      this._notify("error", `Prompt is ${this.prompt.length} chars; ${this.currentModel ? this.currentModel.name : "this model"} allows ${this.promptLimit}. Shorten it first.`);
+      return;
+    }
     if (this.busy) return;
     this.busy = true;
     this.savePrompt();
     try {
       this.lastBatch = [];
+      // All rounds fire at once instead of one after another: 4 variations was
+      // 4 serial renders; the gateway accepts overlapping renders (measured 8
+      // concurrent = 14.5s wall). Results are collected in round order.
+      this.busyLabel = `Making ${rounds} variations at once`;
+      const roundCalls = [];
+      const varBatch = this._newBatchId("v");
+      const isEdit = !!((this.currentModel || {}).is_edit);
+      const editImgs = isEdit ? this.editSourceImages.map((s) => s.image).filter(Boolean) : [];
+      const editIds = isEdit ? this.editSourceImages.map((s) => s.asset_id || '') : [];
       for (let i = 0; i < rounds; i += 1) {
-        this.busyLabel = `Variation ${i + 1} of ${rounds}`;
         const seed = Math.floor(Math.random() * 1000000000);
-        const data = await this._call("generate", {
+        roundCalls.push(this._call("generate", {
           models: [this.model],
+          batch: varBatch,
           prompt: this.prompt,
           negative_prompt: this.negativePrompt,
           aspect_ratio: this.aspectRatio,
@@ -2351,15 +3483,28 @@ export const store = createStore("agent0StudioStore", {
           safe_mode: this.safeMode,
           transparent_background: this.supportsTransparent && this.transparentBackground,
           format: this.imageFormat || "webp",
-        });
-        const images = data.images || [];
+          source_images: editImgs.length ? editImgs : undefined,
+          source_image: editImgs[0] || undefined,
+          source_asset_ids: editImgs.length ? editIds : undefined,
+          source_asset_id: editIds[0] || undefined,
+        }));
+      }
+      const settled = await Promise.allSettled(roundCalls);
+      let roundErrors = 0;
+      for (const r of settled) {
+        if (r.status !== "fulfilled") { roundErrors += 1; continue; }
+        const images = (r.value && r.value.images) || [];
         for (const img of images) {
           this.lastBatch.push({
             id: img.id, url: img.url || `${MEDIA}?id=${img.id}`,
             model: img.model || this.model, width: img.width, height: img.height,
+            prompt: img.prompt || this.prompt,
+            parent: img.parent || "", ref_parents: img.ref_parents || [],
+            batch: img.batch || varBatch,
           });
         }
       }
+      if (roundErrors) this._notify("error", `${roundErrors} of ${rounds} variation rounds failed`);
       if (this.lastBatch.length) {
         this.snapshot();
         this.setImage(this.lastBatch[0].url, null);
@@ -2428,6 +3573,8 @@ export const store = createStore("agent0StudioStore", {
     else if (kind === "delete_asset") await this.deleteAsset(target, true);
     else if (kind === "compare_keep") await this.keepComparePicks(true);
     else if (kind === "compare_trash") await this.deleteComparePicks(true);
+    else if (kind === "strip_keep") await this.keepStripPicks(true);
+    else if (kind === "strip_trash") await this.deleteStripPicks(true);
     else if (kind === "compare_keep_one") await this.keepOneCompare(
       (this.compareBatch || []).find((i) => target && i.id === target.keepId), true);
   },
@@ -2435,6 +3582,10 @@ export const store = createStore("agent0StudioStore", {
   get nameEditorOpen() { return !!this.nameMode; },
 
   openNameEditor(kind, mode) {
+    // Always start clean: a pending batch is armed by the caller AFTER this
+    // call, so opening the editor any other way (+ Project / + Folder / a
+    // rename) can never silently move the current selection.
+    this.pendingBatch = null;
     this.nameKind = kind === "folder" ? "folder" : "project";
     this.nameMode = ["create", "rename", "delete"].includes(mode) ? mode : "create";
     let value = "";
@@ -2457,6 +3608,7 @@ export const store = createStore("agent0StudioStore", {
     this.nameKind = "";
     this.nameMode = "";
     this.nameValue = "";
+    this.pendingBatch = null;
   },
 
   async submitNameEditor() {
@@ -2467,6 +3619,8 @@ export const store = createStore("agent0StudioStore", {
       this._notify("error", "Give it a name");
       return;
     }
+    // Capture the pending batch BEFORE cancelNameEditor(), which clears it.
+    const pending = this.pendingBatch;
     this.cancelNameEditor();
     if (mode === "delete") {
       if (kind === "project") await this.deleteProject(null, true);
@@ -2474,11 +3628,20 @@ export const store = createStore("agent0StudioStore", {
       return;
     }
     if (kind === "project") {
-      if (mode === "create") await this.createProject(name);
-      else await this.renameProject(null, name);
+      if (mode === "create") {
+        const made = await this.createProject(name);
+        const pid = (made && made.id)
+          || (((this.projects || []).find(
+            (p) => String(p.name || "").toLowerCase() === name.toLowerCase()) || {}).id);
+        if (pending && pending.kind === "project" && pid) await this.batchProject(pid);
+      } else await this.renameProject(null, name);
     } else {
-      if (mode === "create") await this.createFolder(name);
-      else await this.renameFolder(this.folder, name);
+      if (mode === "create") {
+        const made = await this.createFolder(name);
+        if (pending && pending.kind === "folder") {
+          await this.batchFolder(made || name);
+        }
+      } else await this.renameFolder(this.folder, name);
     }
   },
 
@@ -2493,8 +3656,10 @@ export const store = createStore("agent0StudioStore", {
       await this.loadProjects();
       await this.loadLibrary(1);
       this._notify("success", `Project "${name}" created`);
+      return data.project || null;
     } catch (err) {
       this._notify("error", err.message);
+      return null;
     }
   },
 
@@ -2570,8 +3735,10 @@ export const store = createStore("agent0StudioStore", {
       this.folderList = data.folders || this.folderList;
       await this.loadLibrary(1);
       this._notify("success", `Folder "${name}" created - assign images to it`);
+      return data.folder || name;
     } catch (err) {
       this._notify("error", err.message);
+      return null;
     }
   },
 
@@ -2615,6 +3782,22 @@ export const store = createStore("agent0StudioStore", {
     } catch (err) { this._notify("error", err.message); }
   },
 
+  // While the grid is filtered to favourites only, unfavouriting an image must
+  // make it leave the view immediately instead of lingering until a reload.
+  pruneFromFavoritesView(id) {
+    if (!this.favoritesOnly || !id) return;
+    const before = (this.library || []).length;
+    this.library = (this.library || []).filter((x) => !x || x.id !== id);
+    if (this.library.length !== before) {
+      this.libraryTotal = Math.max(0, (this.libraryTotal || 0) - (before - this.library.length));
+    }
+    this.selection = (this.selection || []).filter((sid) => sid !== id);
+    // If the visible page just emptied but more favourites exist, pull the next page.
+    if (!this.library.length && (this.libraryPage || 1) < (this.libraryPages || 1)) {
+      this.libraryLoadMore();
+    }
+  },
+
   async toggleFavorite(record) {
     const id = record && record.id;
     if (!id) return;
@@ -2624,7 +3807,47 @@ export const store = createStore("agent0StudioStore", {
       record.favorite = next;
       const local = (this.library || []).find((x) => x.id === id);
       if (local) local.favorite = next;
+      if (this.currentAsset && this.currentAsset.id === id) {
+        this.currentAsset = { ...this.currentAsset, favorite: next };
+      }
+      const bat = (this.lastBatch || []).find((x) => x && x.id === id);
+      if (bat) bat.favorite = next;
       if (this.infoAsset && this.infoAsset.id === id) this.infoAsset.favorite = next;
+      if (!next) this.pruneFromFavoritesView(id);
+      this._notify("success", next ? "Marked as favourite" : "Removed from favourites");
+    } catch (err) { this._notify("error", err.message); }
+  },
+
+  // Favourite state of the image currently on the canvas. The canvas can hold
+  // an image whose record is in the library list, the compare strip, or only in
+  // currentAsset (opened via asset_info), so check all three.
+  get canvasFavorite() {
+    const id = this.imageAssetId;
+    if (!id) return false;
+    // asset_info returns the full stored record, so it is the freshest source.
+    const a = this.currentAsset || {};
+    if (a.id === id && typeof a.favorite === "boolean") return a.favorite;
+    const lib = (this.library || []).find((x) => x && x.id === id);
+    if (lib) return !!lib.favorite;
+    const bat = (this.lastBatch || []).find((x) => x && x.id === id);
+    if (bat) return !!bat.favorite;
+    return false;
+  },
+
+  async toggleCanvasFavorite() {
+    const id = this.imageAssetId;
+    if (!id) { this._notify("info", "Open a library image to favourite it"); return; }
+    const next = !this.canvasFavorite;
+    try {
+      await this._call("library", { action: "favorite", id, value: next });
+      const a = this.currentAsset;
+      if (a && a.id === id) this.currentAsset = { ...a, favorite: next };
+      const local = (this.library || []).find((x) => x && x.id === id);
+      if (local) local.favorite = next;
+      const bat = (this.lastBatch || []).find((x) => x && x.id === id);
+      if (bat) bat.favorite = next;
+      if (this.infoAsset && this.infoAsset.id === id) this.infoAsset.favorite = next;
+      if (!next) this.pruneFromFavoritesView(id);
       this._notify("success", next ? "Marked as favourite" : "Removed from favourites");
     } catch (err) { this._notify("error", err.message); }
   },
@@ -2680,13 +3903,16 @@ export const store = createStore("agent0StudioStore", {
     this.openAsset(item);
   },
 
-  // Left-button drag over the library grid draws a marquee and selects every
-  // thumbnail it touches. Shift held at drag start adds to the current selection.
+  // Left-button drag over the library grid, the compare grid or the small
+  // compare strip draws a marquee and selects every card it touches. Shift
+  // held at drag start adds to the current selection. Library -> this.selection,
+  // compare view / compare strip -> this.compareSelected.
   installMarquee() {
     if (this._marqueeBound) return;
     this._marqueeBound = true;
     const self = this;
-    let grid = null, box = null, startX = 0, startY = 0, moved = false, base = [];
+    let grid = null, mode = "lib", box = null, startX = 0, startY = 0, moved = false, base = [];
+    const SEL = { lib: ".vs-thumb", cmp: ".vs-compare-card", strip: ".vs-batch-item" };
 
     const onMove = (ev) => {
       if (!grid) return;
@@ -2706,7 +3932,7 @@ export const store = createStore("agent0StudioStore", {
       box.style.height = h + "px";
       const r = { left: l, top: t, right: l + w, bottom: t + h };
       const hits = [];
-      for (const el of grid.querySelectorAll(".vs-thumb")) {
+      for (const el of grid.querySelectorAll(SEL[mode])) {
         const b = el.getBoundingClientRect();
         if (b.right < r.left || b.left > r.right || b.bottom < r.top || b.top > r.bottom) continue;
         const id = el.getAttribute("data-id");
@@ -2714,7 +3940,8 @@ export const store = createStore("agent0StudioStore", {
       }
       const next = [...base];
       for (const id of hits) if (!next.includes(id)) next.push(id);
-      self.selection = next;
+      if (mode === "cmp" || mode === "strip") self.compareSelected = next;
+      else self.selection = next;
     };
 
     const onUp = () => {
@@ -2724,6 +3951,7 @@ export const store = createStore("agent0StudioStore", {
       box = null;
       if (moved) self._marqueeTs = Date.now();
       grid = null;
+      mode = "lib";
       moved = false;
       base = [];
     };
@@ -2731,19 +3959,79 @@ export const store = createStore("agent0StudioStore", {
     document.addEventListener("pointerdown", (ev) => {
       try {
         if (ev.button !== 0) return;
-        const g = ev.target && ev.target.closest ? ev.target.closest(".vs-grid[data-lib-grid]") : null;
+        const t = ev.target;
+        const closest = (sel) => (t && t.closest ? t.closest(sel) : null);
+        let g = closest(".vs-grid[data-lib-grid]");
+        let m = "lib";
+        if (!g) { g = closest(".vs-compare-grid"); m = "cmp"; }
+        if (!g) { g = closest(".vs-batch-grid"); m = "strip"; }
         if (!g) return;
         // Checkboxes and the small overlay buttons must never start a drag.
-        if (ev.target.closest(".vs-pick, button, input, select, a")) return;
+        if (closest(".vs-pick, button, input, select, a, label")) return;
         grid = g;
+        mode = m;
         startX = ev.clientX;
         startY = ev.clientY;
         moved = false;
-        base = ev.shiftKey ? [...(self.selection || [])] : [];
+        base = ev.shiftKey ? [...(((m === "cmp" || m === "strip") ? self.compareSelected : self.selection) || [])] : [];
         window.addEventListener("pointermove", onMove, true);
         window.addEventListener("pointerup", onUp, true);
       } catch (err) {}
     }, true);
+  },
+
+  // Compare-view / strip selection: same modifier rules as the library grid.
+  // Ctrl/Cmd click toggles one card, Shift click selects the range from the
+  // last anchor, a plain click opens the image on the canvas.
+  _compareIds(kind) {
+    const list = kind === "strip" ? (this.lastBatch || []) : (this.compareBatch || []);
+    const ids = list.map((i) => i && i.id).filter(Boolean);
+    const ref = kind === "strip" ? this.stripReference : this.compareReference;
+    if (ref && ref.id && !ids.includes(ref.id)) ids.unshift(ref.id);
+    return ids;
+  },
+
+  _rangeCompareTo(kind, item, additive) {
+    const ids = this._compareIds(kind);
+    const idx = item && ids.indexOf(item.id);
+    if (idx == null || idx < 0) return false;
+    let a = ids.indexOf(this._cmpAnchor);
+    if (a < 0) a = idx;
+    const lo = Math.min(a, idx), hi = Math.max(a, idx);
+    const base = additive ? [...(this.compareSelected || [])] : [];
+    for (const id of ids.slice(lo, hi + 1)) if (!base.includes(id)) base.push(id);
+    this.compareSelected = base;
+    return true;
+  },
+
+  _compareCardClick(kind, item, event, opener) {
+    if (this._marqueeTs && (Date.now() - this._marqueeTs) < 300) return;
+    if (!item) return;
+    const id = item.id;
+    if (!id) { opener(); return; }
+    if (event && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      this._cmpAnchor = id;
+      this.toggleComparePick(id);
+      return;
+    }
+    if (event && event.shiftKey) {
+      event.preventDefault();
+      if (this._rangeCompareTo(kind, item, event.ctrlKey || event.metaKey)) return;
+    }
+    this._cmpAnchor = id;
+    opener();
+  },
+
+  // Click on a compare card image: a marquee drag just ended -> swallow the
+  // click, otherwise open that image on the canvas.
+  compareCardClick(item, event) {
+    this._compareCardClick("grid", item, event, () => this.loadCompareSide(item));
+  },
+
+  // Same guard for the small compare strip: a marquee drag must not open the image.
+  batchItemClick(item, event) {
+    this._compareCardClick("strip", item, event, () => this.loadBatchItem(item));
   },
 
   selectPage() {
@@ -2761,9 +4049,15 @@ export const store = createStore("agent0StudioStore", {
     try {
       const data = await this._call("library", { action: "batch", verb, ids, ...(extra || {}) });
       this.selection = [];
-      await this.loadLibrary(1);
+      await this.reloadLibrary();
       if (this.trashOpen) await this.loadTrash();
-      this._notify("success", `${data.affected || ids.length} image(s) updated`);
+      const blocked = (data && data.blocked) || [];
+      if (blocked.length) {
+        this._notify("error",
+          `${data.affected || 0} image(s) updated - ${blocked.length} reference image(s) kept because their children still exist.`);
+      } else {
+        this._notify("success", `${data.affected || ids.length} image(s) updated`);
+      }
     } catch (err) {
       this._notify("error", err.message);
     } finally {
@@ -2797,7 +4091,7 @@ export const store = createStore("agent0StudioStore", {
     this.busyLabel = "Cleaning duplicates";
     try {
       const data = await this._call("library", { action: "trash_duplicates" });
-      await this.loadLibrary(1);
+      await this.reloadLibrary();
       this._notify("success", `${data.trashed || 0} duplicate(s) moved to the trash`);
     } catch (err) {
       this._notify("error", err.message);
@@ -2820,7 +4114,7 @@ export const store = createStore("agent0StudioStore", {
     try {
       await this._call("library", { action: "restore", id: item.id });
       await this.loadTrash();
-      await this.loadLibrary(1);
+      await this.reloadLibrary();
       this._notify("success", "Image restored");
     } catch (err) {
       this._notify("error", err.message);
@@ -2867,9 +4161,35 @@ export const store = createStore("agent0StudioStore", {
     }
   },
 
+  // The toolbar row wraps, so a popover anchored to the button can land at the
+  // left edge of a second line. Measure the button and clamp the menu inside
+  // the viewport so it can never hang off the modal or cover the image.
+  toggleCanvasDownload(event) {
+    if (this.canvasDownloadOpen) { this.canvasDownloadOpen = false; return; }
+    const el = event && event.currentTarget ? event.currentTarget : null;
+    const rect = el ? el.getBoundingClientRect() : null;
+    const vw = window.innerWidth || 1024;
+    const vh = window.innerHeight || 768;
+    const width = 220;
+    const height = 5 * 32 + 16;
+    let left = rect ? rect.left : 16;
+    let top = rect ? rect.bottom + 6 : 16;
+    if (left + width > vw - 8) left = vw - width - 8;
+    if (left < 8) left = 8;
+    if (top + height > vh - 8) top = Math.max(8, (rect ? rect.top : 16) - height - 6);
+    this.canvasDownloadStyle = `left:${Math.round(left)}px;top:${Math.round(top)}px;`;
+    this.canvasDownloadOpen = true;
+  },
+
   exportAssetPreset(item, preset) {
+    this.canvasDownloadOpen = false;
     const id = (item && item.id) || this.imageAssetId;
-    if (!id) { this._notify("error", "Load an image first"); return; }
+    if (!id) {
+      // Unsaved canvas result (adjust / compare / upload): no stored asset to
+      // re-encode, so hand the data URL over as-is rather than refusing.
+      if (this.image) { this.downloadImage(); return; }
+      this._notify("error", "Load an image first"); return;
+    }
     const url = `${MEDIA}?id=${id}&preset=${encodeURIComponent(preset || "web")}`;
     const a = document.createElement("a");
     a.href = url;
@@ -2942,33 +4262,58 @@ export const store = createStore("agent0StudioStore", {
     const seq = (this._batchSeq || 0) + 1;
     this._batchSeq = seq;
     const prompt = String(rec.prompt || "").trim();
+    const batchId = String(rec.batch || "").trim();
     // Never leave the previous run's strip sitting under an unrelated image.
     this.lastBatch = [];
     this.lastFailures = [];
-    if (!prompt) return;
-    const items = (await this.fetchPromptBatch(prompt)).filter((it) => it.id !== id);
-    // A newer click won while this lookup was in flight.
-    if (this._batchSeq !== seq) return;
-    if ((this.imageAssetId || "") !== id) return;
-    if (!items.length) return;
+    if (!prompt && !batchId) return;
     const own = {
       id,
       url: this.imageUrl || `${MEDIA}?id=${id}`,
       label: rec.label || rec.model || id,
       model: rec.model || "",
       prompt: prompt,
+      kind: rec.kind || "", op: rec.op || "",
+      parent: rec.parent || "",
+      ref_parents: rec.ref_parents || [],
+      batch: batchId,
       width: rec.width, height: rec.height,
     };
+    let items = [];
+    if (batchId) {
+      items = (await this.fetchRunBatch(batchId)).filter((it) => it.id !== id);
+    } else if (prompt) {
+      items = (await this.fetchPromptBatch(prompt)).filter((it) => this._legacySameRun(own, it));
+    }
+    // A newer click won while this lookup was in flight.
+    if (this._batchSeq !== seq) return;
+    if ((this.imageAssetId || "") !== id) return;
+    if (!items.length) {
+      // A lone edit still gets its reference strip: the strip exists whenever
+      // the image has a reference, even with no sibling results.
+      if (own.parent || (own.ref_parents || []).length) {
+        this.lastBatch = [own];
+        this.compareBatchPrompt = prompt;
+        this.compareSelected = [];
+        this._loadStripReference();
+      }
+      return;
+    }
     const batch = [own, ...items];
-    if (batch.length < 2) return;
     this.lastBatch = batch;
     this.compareBatchPrompt = prompt;
     this.compareSelected = [];
+    this._loadStripReference();
   },
 
   async deleteAsset(record, confirmed) {
     if (!record || !record.id) return;
     const label = record.label || record.prompt || record.id;
+    if (Number(record.child_count || 0) > 0) {
+      this._notify("error",
+        "This image is the reference for other images. Delete its children first - a child cannot outlive its reference image.");
+      return;
+    }
     if (!confirmed) {
       this.askConfirm("delete_asset", `Move to the trash? ${label}`, record);
       return;
@@ -3037,6 +4382,7 @@ export const store = createStore("agent0StudioStore", {
       rows.push({ label, value: String(value) });
     };
     add("Model", a.model);
+    if (Array.isArray(a.models) && a.models.length) add("Models", a.models.join(", "));
     add("Size", a.width && a.height ? `${a.width} x ${a.height}` : null);
     add("Format", (a.mime || "").replace("image/", "").toUpperCase());
     add("File size", a.bytes ? `${Math.round(a.bytes / 1024)} KB` : null);
@@ -3086,6 +4432,13 @@ export const store = createStore("agent0StudioStore", {
     return null;
   },
 
+  // Price of one image as a short string, or "" when the catalogue has no
+  // price for that model. The compare cards show it beside the model name.
+  assetCostLabel(rec) {
+    const usd = this.assetCostUsd(rec);
+    return typeof usd === "number" ? money(usd) : "";
+  },
+
   get canvasPrompt() {
     const a = this.currentAsset || {};
     return String(a.prompt || "");
@@ -3128,6 +4481,78 @@ export const store = createStore("agent0StudioStore", {
     } catch (err) { this._notify("error", "Could not copy the prompt"); }
   },
 
+  // ------------------------------------------------- clipboard image copy
+  // Copies the actual pixels, not a link and not the prompt, so a Ctrl+V lands
+  // as an image in X/Twitter, Discord, Slack, a doc or any image editor.
+  async _blobForClipboard(src) {
+    const url = String(src || "");
+    if (!url) throw new Error("no image");
+    const resp = await fetch(url, { credentials: "same-origin" });
+    if (!resp.ok) throw new Error(`could not read the image (${resp.status})`);
+    const blob = await resp.blob();
+    if (blob.type === "image/png") return blob;
+    // Browsers only accept PNG on the image clipboard, so re-encode WEBP/JPEG.
+    const ink = await this._decodeImage(blob);
+    const canvas = document.createElement("canvas");
+    canvas.width = ink.width;
+    canvas.height = ink.height;
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(ink, 0, 0);
+    return await new Promise((resolve, reject) => {
+      canvas.toBlob((out) => (out ? resolve(out) : reject(new Error("could not encode as PNG"))), "image/png");
+    });
+  },
+
+  async _decodeImage(blob) {
+    if (typeof createImageBitmap === "function") {
+      try { return await createImageBitmap(blob); } catch (err) { /* fall through */ }
+    }
+    const href = URL.createObjectURL(blob);
+    try {
+      return await new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error("could not decode the image"));
+        img.src = href;
+      });
+    } finally {
+      URL.revokeObjectURL(href);
+    }
+  },
+
+  async copyImageToClipboard(src, message) {
+    const url = src || this.image;
+    if (!url) { this._notify("info", "Nothing to copy yet"); return; }
+    if (!navigator.clipboard || typeof ClipboardItem === "undefined") {
+      this._notify("error", "This browser cannot copy images - use Download instead");
+      return;
+    }
+    try {
+      const png = await this._blobForClipboard(url);
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+      this._notify("success", message || "Image copied - paste it anywhere with Ctrl+V");
+    } catch (err) {
+      this._notify("error", `Could not copy the image: ${err.message || err}`);
+    }
+  },
+
+  copyCanvasImage() {
+    return this.copyImageToClipboard(this.image, "Image copied - paste it straight into your post");
+  },
+
+  copyInfoImage() {
+    const a = this.infoAsset || {};
+    const src = a.url || a.thumb_url || (a.id ? `${MEDIA}?id=${a.id}` : "");
+    return this.copyImageToClipboard(src, "Image copied - paste it anywhere with Ctrl+V");
+  },
+
+  copyLibraryImage(item) {
+    const id = item && (item.id || item);
+    if (!id) return;
+    return this.copyImageToClipboard(`${MEDIA}?id=${id}`,
+      "Image copied - paste it anywhere with Ctrl+V");
+  },
+
   // Library pages carry only a trimmed record. Fill in the full one so the
   // canvas strip has the real prompt, settings and byte size for navigation.
   async enrichCurrentAsset() {
@@ -3152,7 +4577,7 @@ export const store = createStore("agent0StudioStore", {
   usePrompt() {
     const a = this.infoAsset || {};
     if (a.prompt) this.prompt = a.prompt;
-    if (a.model && this.modelById(a.model)) this.model = a.model;
+    if (a.model && this.modelById(a.model)) this.setPrimaryModel(a.model);
     this.closeInfo();
     this.tab = "image";
     this._notify("info", "Prompt loaded into the editor");
@@ -3241,9 +4666,18 @@ export const store = createStore("agent0StudioStore", {
     this.busy = true;
     this.busyLabel = `Retrying ${failed.length} model(s)`;
     try {
+      const failedEdit = failed.some((id) => (this.modelById(id) || {}).is_edit);
+      const retryImgs = failedEdit ? this.editSourceImages.map((s) => s.image).filter(Boolean) : [];
+      const retryIds = failedEdit ? this.editSourceImages.map((s) => s.asset_id || '') : [];
+      const retryBatch = this._newBatchId("g");
       const data = await this._call("generate", {
         models: failed,
+        batch: retryBatch,
         prompt: this.prompt,
+        source_images: retryImgs.length ? retryImgs : undefined,
+        source_image: retryImgs[0] || undefined,
+        source_asset_ids: retryImgs.length ? retryIds : undefined,
+        source_asset_id: retryIds[0] || undefined,
         negative_prompt: this.negativePrompt,
         aspect_ratio: this.aspectRatio,
         resolution: this.resolution,
@@ -3259,13 +4693,18 @@ export const store = createStore("agent0StudioStore", {
       if (images.length) {
         this.lastBatch = images.map((img) => ({
           id: img.id, url: img.url || `${MEDIA}?id=${img.id}`,
-          model: img.model || "", width: img.width, height: img.height,
+          model: img.model || "", settings: img.settings || {},
+          width: img.width, height: img.height,
+          prompt: img.prompt || this.prompt,
+          parent: img.parent || "", ref_parents: img.ref_parents || [],
+          batch: img.batch || retryBatch,
         }));
         this.setImage(this.lastBatch[0].url, images[0]);
         this.adjustBase = this.image;
         this.resetAdjust();
       }
       await this.loadLibrary(1);
+      this._loadStripReference();
       if (this.lastBatch.length > 1) this.openCompareForBatch(this.lastBatch, this.prompt);
       this._notify(
         this.lastFailures.length ? "error" : "success",
@@ -3280,7 +4719,10 @@ export const store = createStore("agent0StudioStore", {
       this.busyLabel = "";
     }
   },
-  get hasBatch() { return (this.lastBatch || []).length > 1; },
+  get hasBatch() {
+    const n = (this.lastBatch || []).length;
+    return n > 1 || (n >= 1 && !!this.stripReference);
+  },
 
   // ------------------------------------------------------------------- drag
   onDragOver(event) {
@@ -3400,21 +4842,28 @@ export const store = createStore("agent0StudioStore", {
     }
   },
 
-  // The select must never show a blank box. A filter is still allowed to show
-  // exactly what it says, so the model in use is only pinned back in when the
-  // filter or search would otherwise leave the list completely empty.
+  // Raw filter result for the chat selector (used by the visible counter).
+  get chatModelFilteredOptions() {
+    return (this.chatModelInfo || [])
+      .filter((m) => this.chatModelMatches(m))
+      .slice()
+      .sort((a, b) => this._chatCompare(a, b));
+  },
+
+  // Options for the chat model select. The model in use is ALWAYS an option,
+  // even when the search/filter hides it: a <select> with no option for its
+  // value falls back to showing the first filtered option instead, so the
+  // closed dropdown named a model that was not actually in use and picking
+  // that option fired no change event. Pin the current model at the top.
   get chatModelOptions() {
-    const all = this.chatModelInfo || [];
-    let shown = all.filter((m) => this.chatModelMatches(m));
-    if (!shown.length) {
-      const current = all.find((m) => m.id === this.chatModel);
-      if (current) shown = [current];
-    }
-    return shown.slice().sort((a, b) => this._chatCompare(a, b));
+    const shown = this.chatModelFilteredOptions;
+    const current = (this.chatModelInfo || []).find((m) => m.id === this.chatModel);
+    if (!current || shown.some((m) => m.id === current.id)) return shown;
+    return [current, ...shown];
   },
 
   get chatModelVisibleCount() {
-    return (this.chatModelOptions || []).length;
+    return (this.chatModelFilteredOptions || []).length;
   },
 
   noteChatModel(id) {
@@ -3474,6 +4923,8 @@ export const store = createStore("agent0StudioStore", {
     }
     const flat = p.generation;
     if (flat && typeof flat.usd === "number") return flat.usd;
+    const inp = p.inpaint;
+    if (inp && typeof inp.usd === "number") return inp.usd;
     return null;
   },
 
@@ -3499,6 +4950,8 @@ export const store = createStore("agent0StudioStore", {
     const bits = [m.name || m.id];
     if (this.modelFavorites.includes(m.id)) bits.unshift("\u2605");
     if (this._modelRefs(m)) bits.push("refs");
+    if (m.is_edit) bits.push("edit");
+    if (m.unavailable) bits.push("unavailable");
     bits.push(this.modelPriceLabel(m));
     return bits.join(" \u00b7 ");
   },
@@ -3507,10 +4960,11 @@ export const store = createStore("agent0StudioStore", {
     if (!m) return false;
     const query = (this.modelQuery || "").trim().toLowerCase();
     if (query) {
-      const hay = `${m.name || ""} ${m.id || ""} ${this._modelRefs(m) ? "refs reference" : ""}`.toLowerCase();
+      const hay = `${m.name || ""} ${m.id || ""} ${this._modelRefs(m) ? "refs reference" : ""} ${m.is_edit ? "edit editing editor" : ""}`.toLowerCase();
       if (!hay.includes(query)) return false;
     }
     switch (this.modelFilter) {
+      case "editing": return !!m.is_edit;
       case "favorites": return this.modelFavorites.includes(m.id);
       case "recent": return this.modelRecent.includes(m.id);
       case "refs": return this._modelRefs(m);
@@ -3544,19 +4998,29 @@ export const store = createStore("agent0StudioStore", {
     }
   },
 
-  // The primary select must never render blank, so the model in use is pinned
-  // back in when search or filter would hide everything.
-  get modelOptions() {
-    const all = this.models || [];
-    let shown = all.filter((m) => this.modelMatches(m));
-    if (!shown.length) {
-      const current = all.find((m) => m.id === this.model);
-      if (current) shown = [current];
-    }
-    return shown.slice().sort((a, b) => this._modelCompare(a, b));
+  // Raw filter result: what the search/filter is asking to see, and what the
+  // "+ Add another model" list offers. Counted by the visible counter.
+  get filteredModelOptions() {
+    return (this.models || [])
+      .filter((m) => this.modelMatches(m))
+      .slice()
+      .sort((a, b) => this._modelCompare(a, b));
   },
 
-  get modelVisibleCount() { return (this.modelOptions || []).length; },
+  // Options for the PRIMARY model select. The model in use is ALWAYS an option,
+  // even when a search or filter hides it: a <select> that has no option for
+  // the store's value shows its first filtered option instead, so the closed
+  // dropdown named a model that was not actually selected and picking that
+  // option fired no change event (the switch could not be made). Pin the
+  // current model at the top so the dropdown never lies.
+  get modelOptions() {
+    const shown = this.filteredModelOptions;
+    const current = this.currentModel;
+    if (!current || shown.some((m) => m.id === current.id)) return shown;
+    return [current, ...shown];
+  },
+
+  get modelVisibleCount() { return (this.filteredModelOptions || []).length; },
 
   // A filter that hides the model in use is legitimate (the user asked to see
   // only refs models) but the closed dropdown would then look empty. Say so.
@@ -3564,7 +5028,7 @@ export const store = createStore("agent0StudioStore", {
     const m = this.currentModel;
     if (!m) return false;
     if (this.modelMatches(m)) return false;
-    return (this.modelOptions || []).some((x) => x.id !== m.id) || !(this.models || []).length;
+    return (this.filteredModelOptions || []).some((x) => x.id !== m.id) || !(this.models || []).length;
   },
 
   toggleModelFavorite(id) {
@@ -3600,7 +5064,7 @@ export const store = createStore("agent0StudioStore", {
     this.chatInput = "";
     this.busy = true;
     this.chatPending = true;
-    this.busyLabel = "AI is looking at your image";
+    this.busyLabel = "Thinking, and rendering anything you asked for";
     this.noteChatModel(this.chatModel);
 
     let timer = null;
@@ -3617,22 +5081,44 @@ export const store = createStore("agent0StudioStore", {
         messages: this.chatMessages.map((m) => ({ role: m.role, content: m.content })),
         images: this.chatAttach && this.image ? [this.image] : [],
         model: this.chatModel,
-        system: "You are a hands-on image editing assistant inside a design studio. Answer in at most two short sentences, concretely.",
+        system: "You are the art director inside a design studio: you edit the picture on the canvas when asked, you advise on images and prompts, and when the user asks for new pictures you choose the image models and the studio renders them. Answer in at most two short sentences, concretely.",
       };
       const data = await Promise.race([this._call("chat", payload), timeout]);
+      // A reply can carry a whole batch made across several models, so keep
+      // each picture's model (for a label under the thumbnail) instead of a
+      // flat list of URLs.
+      const madeItems = (data.images || []).map((x) => ({
+        url: x.url || x.image,
+        model: (x.asset || {}).model || "",
+        id: (x.asset || {}).id || "",
+      })).filter((x) => x.url);
       this.chatMessages.push({
         role: "assistant",
         content: data.text || "(no answer)",
         action: data.action || null,
-        image: (data.images && data.images.length ? data.images[0].url : (data.url || data.image)) || null,
-        images: (data.images || []).map((x) => x.url || x.image).filter(Boolean),
+        image: madeItems.length ? madeItems[0].url : (data.url || data.image) || null,
+        images: madeItems.length ? madeItems.map((x) => x.url) : ((data.images || []).map((x) => x.url || x.image).filter(Boolean)),
+        imageItems: madeItems,
         imageMeta: data.image_meta || null,
+        // Ambiguous model reference: the reply is a question with clickable
+        // options ("sunburst matches 2 models..."). Kept on the message so the
+        // buttons stay until answered.
+        clarify: data.clarify || null,
+        // Agentic next steps proposed for THIS result (clickable chips).
+        suggestions: Array.isArray(data.suggestions) ? data.suggestions.filter(Boolean).slice(0, 5) : [],
       });
       // Keep the batch panel truthful: show what THIS reply produced, even when
       // it produced one image, instead of leaving the previous run's variants
       // on screen under a new answer.
       if (Array.isArray(data.images) && data.images.length) {
-        this.lastBatch = data.images.map((x) => ({ id: x.asset && x.asset.id, url: x.url, model: (x.asset || {}).model }));
+        this.lastBatch = data.images.map((x) => ({
+          id: x.asset && x.asset.id, url: x.url, model: (x.asset || {}).model,
+          settings: (x.asset || {}).settings || {},
+          prompt: (x.asset || {}).prompt || "",
+          parent: (x.asset || {}).parent || "", ref_parents: (x.asset || {}).ref_parents || [],
+          batch: (x.asset || {}).batch || "",
+        }));
+        this._loadStripReference();
         if (this.lastBatch.length > 1) this.openCompareForBatch(this.lastBatch, this.prompt);
       }
       const first = data.images && data.images.length ? data.images[0].url : (data.url || data.image);
@@ -3655,6 +5141,41 @@ export const store = createStore("agent0StudioStore", {
   },
 
   clearChat() { this.chatMessages = []; },
+
+  // Clicking one of the clarification choices re-sends the SAME request with
+  // the chosen model substituted for the ambiguous token ("using sunburst" ->
+  // "using gpt-image-2-6-sunburst"). The buttons disappear once answered.
+  // Send one of the assistant's proposed next steps as the next user message.
+  async askSuggestion(msg, text) {
+    const line = String(text || "").trim();
+    if (!line || this.busy) return;
+    if (msg && Array.isArray(msg.suggestions)) msg.suggestions = [];
+    this.chatInput = line;
+    await this.sendChat();
+  },
+
+  async answerClarify(msg, option) {
+    const c = msg && msg.clarify;
+    if (!c || !option || !option.value || this.busy) return;
+    const instruction = String(c.instruction || "").trim();
+    const token = String(c.token || "").trim();
+    let next = instruction;
+    if (token) {
+      const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp(`(\\b(?:using|use|via|from|with)\\s+)${escaped}\\b`, "i");
+      if (re.test(instruction)) {
+        next = instruction.replace(re, `$1${option.value}`);
+      } else if (new RegExp(`\\b${escaped}\\b`, "i").test(instruction)) {
+        next = instruction.replace(new RegExp(`\\b${escaped}\\b`, "i"), option.value);
+      }
+    }
+    if (!next || next === instruction) {
+      next = `${instruction} (using ${option.value})`;
+    }
+    msg.clarify = null;
+    this.chatInput = next;
+    await this.sendChat();
+  },
 
   chatActionLabel(msg) {
     const a = msg && msg.action;

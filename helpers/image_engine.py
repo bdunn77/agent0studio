@@ -246,13 +246,15 @@ ALIGNMENTS = {"left", "center", "right", "justify"}
 def add_text(image: Image.Image, text: str, x: int, y: int, size: int = 48,
              color: str = "#ffffff", stroke: int = 0,
              stroke_color: str = "#000000", font_key: str = "inter",
-             align: str = "left", line_spacing: float = 1.2) -> Image.Image:
+             align: str = "left", line_spacing: float = 1.2,
+             valign: str = "top") -> Image.Image:
     """Draw (optionally multi-line) text on the image.
 
     The dragged point on the canvas is the *anchor*, so alignment is relative
     to it: left keeps the block starting at x, centre centres the block on x,
     right ends the block at x. Multiple lines align against each other exactly
-    like a text editor.
+    like a text editor. ``valign`` (top/middle/bottom) does the same on the
+    vertical axis so the block can be centred on the image.
     """
     if not text.strip():
         raise ImageError("Enter text to add.")
@@ -306,7 +308,12 @@ def add_text(image: Image.Image, text: str, x: int, y: int, size: int = 48,
         draw_x = int(x) - block_w // 2
     elif mode == "right":
         draw_x = int(x) - block_w
+    vmode = (valign or "top").strip().lower()
     draw_y = int(y)
+    if vmode == "middle":
+        draw_y = int(y) - block_h // 2
+    elif vmode == "bottom":
+        draw_y = int(y) - block_h
 
     # Compensate the bbox origin (negative for stroke/shadow) so the visible
     # block starts exactly at the requested point.
@@ -326,3 +333,151 @@ def add_text(image: Image.Image, text: str, x: int, y: int, size: int = 48,
 
 
 
+
+
+# The gateway's /v1/image/edit rejects any input whose short side is below
+# 256 px ("Input image must be at least 256 pixels on each side", measured:
+# 256x256 ok, 300x100 and 200x200 refused) and any image under 16384 pixels.
+MIN_EDIT_SIDE = 256
+
+
+def ensure_min_side(image: Image.Image, min_side: int = MIN_EDIT_SIDE) -> Image.Image:
+    """Upscale a too-small image so its short side reaches `min_side`."""
+    w, h = image.size
+    short = min(w, h)
+    if short >= min_side or short <= 0:
+        return image
+    scale = min_side / float(short)
+    size = (max(min_side, int(round(w * scale))), max(min_side, int(round(h * scale))))
+    return image.resize(size, Image.LANCZOS)
+
+
+MAX_EDIT_SEND_SIDE = 2048
+
+
+def edit_source_bytes(image: Image.Image, max_side: int = MAX_EDIT_SEND_SIDE) -> tuple[bytes, str]:
+    """Encode ONE AI-edit source inside the gateway's rules in a single pass.
+
+    >= 256 px on the short side (the gateway refuses anything smaller),
+    <= `max_side` on the long side (the edit model re-renders at its own
+    resolution tier anyway, and a 4K upload only makes the request slower),
+    PNG only when the picture has alpha, JPEG q92 otherwise.
+    """
+    img = ensure_min_side(image)
+    longest = max(img.size)
+    if longest > max_side:
+        ratio = max_side / float(longest)
+        img = img.resize((max(1, int(img.width * ratio)),
+                          max(1, int(img.height * ratio))), Image.LANCZOS)
+    buffer = io.BytesIO()
+    if img.mode in ("RGBA", "LA", "PA"):
+        img.convert("RGBA").save(buffer, "PNG")
+        return buffer.getvalue(), "image/png"
+    img.convert("RGB").save(buffer, "JPEG", quality=92)
+    return buffer.getvalue(), "image/jpeg"
+
+
+# -------------------------------------------------- AI edit / inpaint helpers
+def mask_alpha(mask: Image.Image, size: tuple[int, int]) -> Image.Image:
+    """Turn a painted mask (RGBA data URL, RGBA or L) into an L mask at `size`.
+
+    The browser canvas paints with an opaque colour, so the alpha channel is
+    what defines the selected area. A plain L mask (white = edit) is accepted
+    too, which is the shape the old inpaint endpoint used to take.
+    """
+    w, h = size
+    if mask.mode in ("RGBA", "LA", "PA"):
+        alpha = mask.convert("RGBA").split()[3]
+    else:
+        alpha = mask.convert("L")
+    if alpha.size != (w, h):
+        alpha = alpha.resize((w, h), Image.LANCZOS)
+    return alpha
+
+
+def _small_mask(alpha: Image.Image, max_side: int = 512) -> tuple[Image.Image, float]:
+    """Return a downscaled copy for fast geometry and the scale factor back."""
+    longest = max(alpha.size)
+    if longest <= max_side:
+        return alpha, 1.0
+    ratio = max_side / float(longest)
+    small = alpha.resize((max(1, int(alpha.width * ratio)),
+                          max(1, int(alpha.height * ratio))), Image.BILINEAR)
+    return small, 1.0 / ratio
+
+
+def mask_bbox(alpha: Image.Image, threshold: int = 8,
+              pad_frac: float = 0.04) -> tuple[int, int, int, int] | None:
+    """Bounding box of the painted area (padded), or None when nothing is painted."""
+    small, scale = _small_mask(alpha)
+    box = small.point(lambda v: 255 if v > threshold else 0).getbbox()
+    if not box:
+        return None
+    x0, y0, x1, y1 = (int(round(v * scale)) for v in box)
+    pad_x = int(round((x1 - x0) * pad_frac)) + 8
+    pad_y = int(round((y1 - y0) * pad_frac)) + 8
+    return (max(0, x0 - pad_x), max(0, y0 - pad_y),
+            min(alpha.width, x1 + pad_x), min(alpha.height, y1 + pad_y))
+
+
+def mask_coverage(alpha: Image.Image, threshold: int = 8) -> float:
+    """Fraction (0..1) of the image the mask covers."""
+    hist = alpha.convert("L").histogram()
+    painted = sum(hist[threshold + 1:])
+    return painted / float(max(1, alpha.width * alpha.height))
+
+
+def overlay_doodle(base: Image.Image, strokes: Image.Image, opacity: float = 0.85) -> Image.Image:
+    """Composite COLOURED doodle strokes over the base image for the edit model.
+
+    Venice's public edit endpoints take no mask/region channel, so a doodle is
+    sent as part of the picture: the user's coloured sketch is drawn over the
+    photo (alpha = painted strokes) and the prompt names the colours, e.g.
+    "a dog in the blue doodle and a bird in the green doodle". Returns RGB.
+    """
+    layer = strokes.convert("RGBA")
+    if layer.size != base.size:
+        layer = layer.resize(base.size, Image.LANCZOS)
+    r, g, b, a = layer.split()
+    if opacity < 0.999:
+        a = a.point(lambda v: int(v * opacity))
+    layer = Image.merge("RGBA", (r, g, b, a))
+    return Image.alpha_composite(base.convert("RGBA"), layer).convert("RGB")
+
+
+def masked_composite(base: Image.Image, edited_crop: Image.Image,
+                     mask_crop: Image.Image, box: tuple[int, int, int, int],
+                     softness: float = 8.0, match_color: bool = False) -> Image.Image:
+    """Blend an AI-edited crop back into the full image through the painted mask.
+
+    `mask_crop` is the alpha mask cropped to `box`. `softness` is the feather
+    radius in pixels (0 = hard edge). `match_color` nudges the patch so its
+    average colour inside the mask equals the original pixels there, removing
+    most of the seam a brighter or cooler edit leaves along the mask edge.
+    Returns an RGB image the same size as `base`.
+    """
+    x0, y0, x1, y1 = box
+    w, h = max(1, x1 - x0), max(1, y1 - y0)
+    crop = edited_crop.convert("RGB").resize((w, h), Image.LANCZOS)
+    mask = mask_crop.convert("L").resize((w, h), Image.BILINEAR)
+    if softness and softness > 0.05:
+        mask = mask.filter(ImageFilter.GaussianBlur(radius=float(softness)))
+
+    base_rgb = base.convert("RGB")
+    before_crop = base_rgb.crop((x0, y0, x1, y1))
+    if match_color:
+        arr = np.asarray(crop, dtype=np.float32)
+        ref = np.asarray(before_crop, dtype=np.float32)
+        weights = np.asarray(mask, dtype=np.float32) > 64
+        if int(weights.sum()) >= 16:
+            delta = ref[weights].mean(axis=0) - arr[weights].mean(axis=0)
+            delta = np.clip(delta, -60.0, 60.0)
+            if float(np.abs(delta).max()) > 0.5:
+                arr = np.clip(arr + delta, 0, 255)
+                crop = Image.fromarray(arr.astype(np.uint8), "RGB")
+
+    full_mask = Image.new("L", base_rgb.size, 0)
+    full_mask.paste(mask, (x0, y0))
+    full_patch = base_rgb.copy()
+    full_patch.paste(crop, (x0, y0))
+    return Image.composite(full_patch, base_rgb, full_mask)

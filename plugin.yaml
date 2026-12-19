@@ -1,10 +1,10 @@
 name: agent0studio
 title: Agent0 Studio
-description: Venice-style image creation and editing studio powered by the Agent Zero API key — generate with 54 models, remove backgrounds, upscale, adjust, crop, add text and chat with a vision AI about your images.
-version: 1.18.2
+description: Venice-style image creation and editing studio powered by the Agent Zero API key — generate with the full model catalogue, AI-edit with 40 editing models (mask, doodle, multi-reference), remove backgrounds, upscale, adjust, crop, add text, manage a library and chat with a vision AI about your images.
+version: 1.40.0
 author: Brent Dunn
 license: MIT
-tags: [image, generation, editing, upscale, background-removal, chat, venice]
+tags: [image, ui, tools, api, workflow]
 settings_sections:
   - agent
 per_project_config: false

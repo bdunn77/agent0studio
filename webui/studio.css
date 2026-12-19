@@ -24,12 +24,12 @@
 .vs-empty{opacity:.5;font-size:.9rem;text-align:center;padding:2rem}
 .vs-grid{user-select:none;-webkit-user-select:none;display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:.5rem;max-height:44vh;overflow:auto;padding:.15rem}
 .vs-thumb{position:relative;border:1px solid var(--color-border,#3333);border-radius:.45rem;overflow:hidden;cursor:pointer;aspect-ratio:1;background:#0001}
-.vs-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.vs-thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;min-height:100%;min-width:100%}
 .vs-thumb .vs-del{position:absolute;top:2px;right:2px;border:0;border-radius:.3rem;background:#000a;color:#fff;cursor:pointer;font-size:.7rem;padding:.1rem .3rem;opacity:0}
 .vs-thumb:hover .vs-del{opacity:1}
 /* Chat is the primary surface, so it gets a conversation column plus a
    live image column instead of a single strip under the library. */
-.vs-chat{display:flex;flex-direction:column;gap:.6rem;min-height:0}
+.vs-chat{display:flex;flex-direction:column;gap:.6rem;flex:1 1 auto;min-height:min(72vh,700px)}
 .vs-chat-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,42%);gap:.9rem;align-items:start}
 @media(max-width:1000px){.vs-chat-grid{grid-template-columns:1fr}}
 .vs-chat-main{display:flex;flex-direction:column;gap:.5rem;min-width:0}
@@ -39,7 +39,24 @@
 .vs-chat-batch{display:grid;grid-template-columns:repeat(auto-fill,minmax(74px,1fr));gap:.35rem}
 .vs-chat-batch img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:.35rem;border:1px solid var(--color-border,#3333);cursor:pointer}
 .vs-chat-elapsed{font-variant-numeric:tabular-nums;opacity:.8}
-.vs-chat-log{flex:0 1 auto;min-height:0;max-height:56vh;overflow:auto;display:flex;flex-direction:column;gap:.5rem;padding-right:.25rem}
+/* The composer grows into the tab's leftover height instead of leaving a
+   dead gap under Send. The grid stretches main to the side column's height and
+   the textarea takes all remaining room (inline min-height:56px was removed). */
+.vs-chat-grid{align-items:stretch;flex:1 1 auto;min-height:0;}
+.vs-chat-main{min-height:0;flex:1 1 auto}
+/* nowrap + width:auto are load-bearing: .vs-prompt is width:100% and the row is
+   flex-wrap:wrap, so the button wrapped onto its own line and the old
+   align-self:stretch turned it into a tall narrow bar. */
+/* The composer grows into the tab's leftover height AND the textarea fills it.
+   align-items:flex-end before kept the textarea at its 150px min-height, so
+   the grown row became dead space above the box. Now the textarea stretches
+   (align-items:stretch) and the Send button bottom-aligns itself. */
+.vs-chat .vs-composer{display:flex;flex-wrap:nowrap;gap:.45rem;align-items:stretch;flex:1 1 auto;min-height:clamp(160px,26vh,320px)}
+/* The textarea stretches to the composer box (align-self:stretch), so whatever
+   height the composer wins from the flex row is fully usable typing area. */
+.vs-chat .vs-composer .vs-chat-input{flex:1 1 auto;width:auto;min-width:0;height:auto;min-height:6rem;align-self:stretch;resize:vertical;line-height:1.4;box-sizing:border-box}
+.vs-chat .vs-composer .vs-send-btn{flex:0 0 auto;height:44px;min-height:0;padding:0 1.1rem;white-space:nowrap;align-self:flex-end}
+.vs-chat-log{flex:0 1 auto;min-height:3.2rem;max-height:50vh;overflow:auto;display:flex;flex-direction:column;gap:.5rem;padding-right:.25rem}
 .vs-msg{padding:.5rem .65rem;border-radius:.5rem;font-size:.85rem;white-space:pre-wrap;line-height:1.45}
 .vs-msg.user{background:var(--color-primary,#5b7cfa);color:#fff;align-self:flex-end;max-width:85%}
 .vs-msg.assistant{background:#ffffff12;border:1px solid var(--color-border,#3333);align-self:flex-start;max-width:92%}
@@ -67,6 +84,7 @@
   outline:1px dashed rgba(255,255,255,.85);outline-offset:2px;border-radius:2px}
 .vs-text-overlay:hover{outline-color:#5b7cfa}
 /* ---- on-canvas crop editor ---- */
+.vs-canvas-stack canvas.vs-mask{position:absolute;inset:0;width:100%;height:100%;max-width:none;max-height:none;opacity:.55;cursor:crosshair;touch-action:none;pointer-events:auto;z-index:5}
 .vs-crop-overlay{position:absolute;inset:0;z-index:7;touch-action:none}
 .vs-crop-shade{position:absolute;background:rgba(0,0,0,.55);pointer-events:none}
 .vs-crop-box{position:absolute;border:1px solid #fff;box-shadow:0 0 0 1px rgba(0,0,0,.6) inset;
@@ -98,6 +116,10 @@
   cursor:pointer;font-size:.7rem;font-weight:700;line-height:1;padding:.2rem .34rem;opacity:0;font-style:italic}
 .vs-thumb:hover .vs-info{opacity:1}
 .vs-thumb .vs-info:hover{background:var(--color-primary,#5b7cfa)}
+.vs-thumb .vs-copy{position:absolute;bottom:2px;left:50%;transform:translateX(-50%);border:0;border-radius:.3rem;
+  background:#000a;color:#fff;cursor:pointer;font-size:.7rem;line-height:1;padding:.2rem .3rem;opacity:0}
+.vs-thumb:hover .vs-copy{opacity:1}
+.vs-thumb .vs-copy:hover{background:var(--color-primary,#5b7cfa)}
 .vs-info-panel{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;
   background:rgba(0,0,0,.6);padding:1rem}
 .vs-info-card{width:min(520px,100%);max-height:86vh;overflow:auto;background:var(--color-panel,#1b1b1f);
@@ -129,10 +151,23 @@
 .vs-chip-x{border:0;background:transparent;color:#fff;cursor:pointer;font-size:.85rem;line-height:1;padding:0 .1rem}
 .vs-chip-x:hover{opacity:.75}
 /* ---- canvas zoom ---- */
+.vs-toolbar{gap:.3rem;align-items:center}
+.vs-toolbar .vs-btn{padding:.28rem .5rem;font-size:.74rem}
+.vs-toolbar .vs-zoom{gap:.2rem}
+.vs-toolbar-actions{display:flex;align-items:center;justify-content:flex-end;gap:.3rem;
+  flex:1 1 auto;min-width:0;flex-wrap:wrap}
+.vs-toolbar .vs-dl-btn{white-space:nowrap}
 .vs-zoom{display:flex;align-items:center;gap:.25rem}
 .vs-zoom-btn{min-width:32px;font-size:1rem;line-height:1;padding:.3rem .45rem}
 .vs-zoom-label{min-width:56px;font-variant-numeric:tabular-nums;font-size:.78rem}
 .vs-canvas-wrap{overflow:auto;max-height:70vh}
+/* left-drag panning once the image is zoomed past its box */
+.vs-canvas-wrap.vs-pan-enabled{cursor:grab}
+.vs-canvas-wrap.vs-panning{cursor:grabbing;user-select:none;-webkit-user-select:none}
+.vs-canvas-wrap.vs-panning *{cursor:grabbing}
+.vs-fullview-scroll.actual{cursor:grab}
+.vs-fullview-scroll.actual.vs-panning{cursor:grabbing;user-select:none;-webkit-user-select:none}
+.vs-fullview-scroll.actual.vs-panning *{cursor:grabbing}
 .vs-canvas-stack{transition:transform .12s ease-out}
 /* ---- full size viewer ---- */
 .vs-fullview{position:fixed;inset:0;z-index:70;background:rgba(0,0,0,.92);display:flex;flex-direction:column}
@@ -160,6 +195,12 @@
 .vs-batch-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:.4rem}
 .vs-batch-item{position:relative;padding:0;border:1px solid var(--color-border,#3333);border-radius:.4rem;
   overflow:hidden;cursor:pointer;background:#0001;aspect-ratio:1}
+/* ---- reference image in the batch strip: same gold frame as the compare view ---- */
+.vs-batch-ref{position:relative;border:2px solid #ffd54a;background:#221f14;border-radius:.45rem;
+  box-shadow:0 0 0 1px #ffd54a55,0 0 10px #ffd54a26}
+.vs-batch-ref img{border-radius:.3rem}
+.vs-batch-ref .vs-ref-badge{top:3px;left:3px;font-size:.52rem;padding:.05rem .25rem}
+.vs-batch-ref .vs-batch-model{color:#ffd54a;font-weight:600}
 .vs-batch-item img{width:100%;height:100%;object-fit:cover;display:block;cursor:zoom-in}
 .vs-batch-picked{outline:2px solid var(--color-primary,#5b7cfa);outline-offset:-2px}
 .vs-batch-item .vs-batch-pick{position:absolute;top:3px;left:3px;width:16px;height:16px;cursor:pointer;z-index:2;
@@ -193,6 +234,15 @@
 .vs-compare-divider::after{content:"";position:absolute;top:50%;left:50%;width:26px;height:26px;
   margin:-13px 0 0 -13px;border-radius:50%;background:#fffd;border:1px solid #333}
 /* ---- starter template menu ---- */
+.vs-dl-wrap{position:relative;display:inline-block}
+.vs-dl-menu{position:absolute;z-index:40;left:0;top:calc(100% + .25rem);min-width:190px;padding:.25rem;
+  background:var(--color-panel,#1b1b1f);border:1px solid var(--color-border,#3333);border-radius:.45rem;
+  box-shadow:0 10px 28px rgba(0,0,0,.55)}
+/* the canvas Download button sits at the right edge: open the menu leftwards */
+.vs-dl-menu-fixed{position:fixed;z-index:9000;left:0;top:0;min-width:220px;max-width:min(220px,90vw);
+  background:var(--color-panel,#1b1b1f);border:1px solid var(--color-border,#3333);border-radius:.45rem;
+  box-shadow:0 10px 28px rgba(0,0,0,.55);padding:.25rem}
+
 .vs-starter-menu{position:absolute;z-index:35;left:0;top:calc(100% + .25rem);min-width:200px;padding:.25rem;
   background:var(--color-panel,#1b1b1f);border:1px solid var(--color-border,#3333);border-radius:.45rem;
   box-shadow:0 10px 28px rgba(0,0,0,.55)}
@@ -218,9 +268,19 @@
 .vs-batchbar .vs-btn{padding:.2rem .4rem;font-size:.7rem;line-height:1.15;flex:0 0 auto;white-space:nowrap}
 .vs-batchbar .vs-select{padding:.2rem .3rem;font-size:.7rem;flex:1 1 6.5rem;min-width:0}
 .vs-batchbar > span:first-child{flex:0 0 100%;font-weight:600;margin-bottom:.1rem}
-.vs-thumb .vs-pick{position:absolute;top:3px;left:3px;width:16px;height:16px;cursor:pointer;opacity:0}
-.vs-thumb:hover .vs-pick,.vs-thumb-picked .vs-pick{opacity:1}
+.vs-thumb .vs-pick{position:absolute;top:3px;left:3px;width:18px;height:18px;z-index:3;cursor:pointer;
+  margin:0;padding:0;accent-color:var(--color-primary,#5b7cfa);
+  opacity:.85;filter:drop-shadow(0 1px 3px #000c);
+  transition:opacity .12s ease}
+.vs-thumb:hover .vs-pick,.vs-thumb .vs-pick:focus-visible{opacity:1}
+.vs-thumb-picked .vs-pick{opacity:1}
 .vs-thumb-picked{outline:2px solid var(--color-primary,#5b7cfa);outline-offset:-2px}
+/* image currently shown in the canvas: white frame so it stands out */
+.vs-thumb-canvas{outline:2px solid #fff;outline-offset:-2px;box-shadow:0 0 0 1px #000a}
+.vs-thumb-canvas::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px #0008;pointer-events:none}
+.vs-batch-item.vs-thumb-canvas,.vs-compare-card.vs-thumb-canvas{outline:2px solid #fff;outline-offset:-2px;box-shadow:0 0 0 1px #000a}
+.vs-compare-card.vs-thumb-canvas{position:relative}
+.vs-batch-item.vs-thumb-canvas::after,.vs-compare-card.vs-thumb-canvas::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px #0008;pointer-events:none;z-index:1}
 .vs-trash{margin-bottom:.5rem;padding:.45rem;border:1px solid #ff6b8144;border-radius:.45rem;background:#ff6b810d}
 .vs-trash-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:.4rem;max-height:34vh;overflow:auto}
 .vs-trash-item{display:flex;flex-direction:column;gap:.2rem}
@@ -242,9 +302,21 @@
 .vs-compare-card img{cursor:zoom-in}
 .vs-compare-pair{flex:1;display:grid;grid-template-columns:1fr 1fr;gap:.6rem;padding:.6rem;min-height:0}
 .vs-compare-card{display:flex;flex-direction:column;gap:.35rem;min-height:0;background:#1b1b1f;border:1px solid #ffffff26;border-radius:.5rem;padding:.4rem}
+/* ---- reference image card (first, framed, never deletable) ---- */
+.vs-compare-ref{position:relative;border:2px solid #ffd54a;background:#221f14;
+  box-shadow:0 0 0 1px #ffd54a55,0 0 14px #ffd54a22;order:-1}
+.vs-compare-ref img{border:1px solid #ffd54a66}
+.vs-ref-badge{position:absolute;top:.45rem;left:.45rem;z-index:2;pointer-events:none;
+  background:#ffd54a;color:#1b1b1f;font-size:.6rem;font-weight:700;letter-spacing:.06em;
+  padding:.1rem .35rem;border-radius:.25rem}
+.vs-thumb .vs-del-locked{opacity:0;cursor:not-allowed;background:#00000050;color:#ffffff70}
+.vs-thumb:hover .vs-del-locked{opacity:.75}
 .vs-compare-card img{flex:0 0 auto;width:100%;height:min(38vh,300px);object-fit:contain;
   border-radius:.35rem;background:#000;display:block}
 .vs-compare-meta{font-size:.72rem;display:flex;flex-direction:column;gap:.1rem}
+/* cost chip beside the model name in the compare cards */
+.vs-compare-cost{font-size:.72rem;opacity:.9;color:#ffd54a;white-space:nowrap}
+.vs-compare-cost::before{content:none}
 /* ---- duplicate badge ---- */
 .vs-thumb .vs-dupe{position:absolute;top:22px;right:3px;background:#000000b0;color:#ffd54a;
   font-size:.6rem;padding:.05rem .25rem;border-radius:.25rem;pointer-events:none}
@@ -284,6 +356,8 @@
 .vs-ab-thumb img{width:100%;height:100%;object-fit:cover;display:block}
 .vs-ab-thumb:hover{border-color:#799dff;box-shadow:inset 0 0 0 1px #799dff}
 .vs-ab-thumb[data-mark]:not([data-mark=""]){border-color:#799dff;box-shadow:inset 0 0 0 2px #799dff}
+.vs-ab-thumb-ref{border:2px solid #ffd54a;box-shadow:0 0 0 1px #ffd54a66,0 0 8px #ffd54a33}
+.vs-ab-thumb-ref:hover{border-color:#ffd54a;box-shadow:0 0 0 2px #ffd54a88}
 .vs-ab-thumb b{position:absolute;top:2px;left:2px;width:1.1rem;line-height:1.1rem;border-radius:50%;
   background:#375acb;color:#fff;font-size:.65rem;text-align:center}
 .vs-ab-thumb b:empty{display:none}
@@ -382,3 +456,96 @@
    grid under the pointer. Idle = dimmed, not interactive (also inert in HTML). */
 .vs-batchbar-idle{opacity:.5;border-color:#ffffff1f;background:#ffffff08;pointer-events:none}
 .vs-batchbar-idle .vs-select{opacity:.9}
+
+/* marquee drag-select also works over the compare grid */
+.vs-compare-grid{user-select:none;-webkit-user-select:none}
+.vs-compare-card img{-webkit-user-drag:none;user-drag:none}
+
+/* marquee drag-select also works over the small compare strip */
+.vs-batch-grid{user-select:none;-webkit-user-select:none}
+.vs-batch-item img{-webkit-user-drag:none;user-drag:none}
+
+.vs-btn.vs-fav-canvas.is-fav{color:#ffd54a;border-color:#ffd54a}
+.vs-btn.vs-fav-canvas:disabled{opacity:.45;cursor:not-allowed}
+
+
+/* ================= mobile / touch fixes (2026-12-16) =================
+   1. iOS Safari auto-zooms the page when a focused control is under 16px,
+      which magnified the toolbar into one stacked column and pushed the
+      fixed modal header (and its close button) off screen.
+   2. Thumbnails relied on aspect-ratio + hover-only overlay buttons, so on a
+      phone they collapsed into slivers and their controls were invisible.
+   3. The library had its own 44vh nested scroller inside an already
+      scrolling iOS modal.
+   4. The modal close button sat under Safari's bottom bars (vh vs dvh). */
+
+/* always-reachable exit control, phone only */
+.vs-mobile-exit{display:none}
+
+@media (max-width:1024px){
+  /* an in-page exit that does not depend on the modal header being visible */
+  .vs-mobile-exit{
+    display:inline-flex;align-items:center;justify-content:center;gap:.35rem;
+    position:fixed;z-index:70;
+    right:12px;bottom:calc(env(safe-area-inset-bottom,0px) + 12px);
+    min-width:64px;min-height:44px;padding:.45rem .8rem;
+    border-radius:999px;border:1px solid #ffffff3d;
+    background:rgba(20,20,24,.93);color:#fff;font-size:.95rem;font-weight:650;
+    box-shadow:0 8px 24px rgba(0,0,0,.45);
+    -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);
+    cursor:pointer
+  }
+  .vs-mobile-exit:active{transform:translateY(1px)}
+  /* keep the floating exit from covering the last row */
+  .vs-root{padding-bottom:calc(env(safe-area-inset-bottom,0px) + 4.5rem);min-height:0}
+
+  /* stop iOS Safari from zooming on focus (16px is the threshold) */
+  .vs-select,.vs-input,.vs-prompt,.vs-batchbar .vs-select,.vs-name-editor .vs-input,
+  .vs-root select,.vs-root input,.vs-root textarea{font-size:16px !important;line-height:1.35}
+  .vs-prompt{min-height:96px}
+
+  /* one column of controls, and no nested scroller on the library */
+  .vs-body{grid-template-columns:1fr}
+  .vs-grid{grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:.45rem;
+    max-height:none;overflow:visible;padding:.1rem}
+  .vs-trash-grid{grid-template-columns:repeat(auto-fill,minmax(88px,1fr));max-height:none;overflow:visible}
+  .vs-thumb,.vs-trash-grid .vs-thumb{min-height:92px}
+  .vs-card{padding:.55rem}
+  .vs-top{gap:.4rem}
+  .vs-tab{padding:.4rem .7rem;font-size:.9rem}
+
+  /* modal shell height must follow iOS browser chrome */
+  .modal-inner{max-height:calc(100dvh - 1.5rem) !important}
+  .modal-header{padding-top:calc(.45rem + env(safe-area-inset-top,0px))}
+  .modal-close{width:44px;height:44px;min-width:44px;min-height:44px;font-size:1.6rem}
+}
+
+@supports not (aspect-ratio: 1 / 1){
+  .vs-thumb{height:0;padding-bottom:100%;min-height:0}
+  .vs-thumb img{position:absolute;inset:0;width:100%;height:100%}
+}
+
+/* touch screens have no hover: show the per-thumb controls permanently */
+@media (hover:none),(pointer:coarse){
+  .vs-thumb .vs-del,.vs-thumb .vs-info,.vs-thumb .vs-copy,.vs-thumb .vs-fav,
+  .vs-thumb .vs-pick{opacity:1}
+  .vs-thumb .vs-del{background:#000000b8}
+  .vs-thumb .vs-info,.vs-thumb .vs-copy,.vs-thumb .vs-fav{background:#000000b8;
+    min-width:24px;min-height:24px;font-size:.8rem;display:inline-flex;
+    align-items:center;justify-content:center}
+  .vs-thumb .vs-info{bottom:auto;top:2px;right:2px}
+  .vs-thumb .vs-copy{bottom:2px;left:50%}
+  .vs-thumb .vs-fav{bottom:2px;left:2px}
+  .vs-thumb .vs-del{top:2px;right:30px}
+  .vs-thumb .vs-pick{opacity:1;width:20px;height:20px}
+  .vs-thumb:hover{transform:none}
+}
+
+/* Agentic follow-up suggestions under an assistant reply. */
+.vs-suggestion{font-size:.74rem;padding:.2rem .55rem;border-radius:1rem;opacity:.9;text-align:left}
+.vs-suggestion:hover{opacity:1}
+.vs-canvas-stack canvas.vs-mask.vs-doodle{opacity:1}
+.vs-swatches{display:flex;flex-wrap:wrap;gap:.25rem;margin-bottom:.2rem}
+.vs-swatch{width:22px;height:22px;border-radius:50%;border:2px solid rgba(255,255,255,.25);cursor:pointer;padding:0}
+.vs-swatch.is-selected{border-color:#5b7cfa;box-shadow:0 0 0 2px rgba(91,124,250,.45)}
+.vs-swatch-pick{overflow:hidden;background:none}

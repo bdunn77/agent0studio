@@ -21,6 +21,10 @@ LIB_DIR = DATA_DIR / "library"
 THUMB_DIR = DATA_DIR / "thumbs"
 INDEX_PATH = LIB_DIR / "index.json"
 PROJECTS_PATH = DATA_DIR / "projects.json"
+MODEL_STATUS_PATH = DATA_DIR / "model_status.json"
+# How long a "pricing unavailable" mark stays active before the model is
+# offered again (Venice pricing availability comes and goes).
+MODEL_UNAVAILABLE_TTL = 12 * 3600
 FOLDERS_PATH = DATA_DIR / "folders.json"
 
 DEFAULTS: dict[str, Any] = {
@@ -30,6 +34,9 @@ DEFAULTS: dict[str, Any] = {
     "request_timeout": 300,
     "library_limit": 500,
     "max_style_references": 4,
+    # How often the studio re-fetches the model catalogue so newly released
+    # models show up without a restart (seconds).
+    "catalog_refresh_seconds": 600,
 }
 
 EXT_BY_MIME = {"image/png": "png", "image/webp": "webp", "image/jpeg": "jpg", "image/gif": "gif"}
@@ -101,13 +108,27 @@ def _resolve_api_key() -> str:
     return ""
 
 
+_CLIENT_CACHE: dict[tuple, A0Client] = {}
+
+
 def client() -> A0Client:
+    """Shared client, so the catalogue cache inside it survives between calls.
+
+    Building a fresh A0Client per call meant every model_catalog() re-fetched
+    the image and upscale catalogues from the gateway: two HTTP GETs per
+    models, prompt and contact-sheet call, and the 600 s cache never hit.
+    """
     cfg = config()
-    return A0Client(
-        api_base=str(cfg.get("api_base") or "").strip(),
-        api_key=_resolve_api_key(),
-        timeout=int(cfg.get("request_timeout") or 300),
-    )
+    api_base = str(cfg.get("api_base") or "").strip()
+    api_key = _resolve_api_key()
+    timeout = int(cfg.get("request_timeout") or 300)
+    key = (api_base, api_key, timeout)
+    cached = _CLIENT_CACHE.get(key)
+    if cached is None:
+        _CLIENT_CACHE.clear()
+        cached = A0Client(api_base=api_base, api_key=api_key, timeout=timeout)
+        _CLIENT_CACHE[key] = cached
+    return cached
 
 
 # ------------------------------------------------------------------- library IO
@@ -414,6 +435,14 @@ def save_index(index: dict[str, dict]) -> None:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
+        if INDEX_PATH.exists():
+            try:
+                backup = INDEX_PATH.with_suffix(".json.bak")
+                tmp_bak = backup.with_suffix(f".bak.tmp{os.getpid()}")
+                tmp_bak.write_bytes(INDEX_PATH.read_bytes())
+                tmp_bak.replace(backup)
+            except Exception:  # noqa: BLE001
+                pass  # a failed backup must never block the real save
         tmp.replace(INDEX_PATH)
         # Point the cache at what was just written. Clearing it made the next
         # reader re-parse the file from disk, which is where a concurrent
@@ -427,7 +456,11 @@ def _write_thumb(asset_id: str, image: Any) -> None:
         thumb = ie.to_rgba(image)
         thumb.thumbnail((240, 240), ie.Image.LANCZOS)
         b64, _ = ie.encode(thumb, "jpeg", 80)
-        (THUMB_DIR / f"{asset_id}.b64").write_text(b64, "utf-8")
+        target = THUMB_DIR / f"{asset_id}.b64"
+        tmp = THUMB_DIR / f"{asset_id}.b64.tmp{os.getpid()}"
+        tmp.write_text(b64, "utf-8")
+        tmp.replace(target)
+        _THUMB_CACHE.pop(asset_id, None)
     except Exception:
         pass
 
@@ -467,10 +500,21 @@ def add_asset(blob: bytes, mime: str = "image/png", meta: dict | None = None,
         index = dict(load_index())
         index[asset_id] = record
         limit = int(config().get("library_limit") or 500)
-        if len(index) > limit:
-            oldest = sorted(index.values(), key=lambda r: r.get("created", 0))[: len(index) - limit]
+        live = [r for r in index.values() if not r.get("trashed")]
+        if len(live) > limit:
+            # Oldest live assets first, but a reference image with live children
+            # is skipped: delete_asset would raise and the whole generation
+            # would fail after the image was already paid for. Trashed records
+            # no longer count against the cap, so restoring an image cannot
+            # push the library over and evict a fresh one.
+            oldest = sorted(live, key=lambda r: r.get("created", 0))
             for old in oldest:
+                if len(live) <= limit:
+                    break
+                if _is_live_parent(str(old["id"]), index):
+                    continue
                 delete_asset(old["id"], index=index, persist=False)
+                live.remove(old)
         save_index(index)
     return record
 
@@ -500,18 +544,55 @@ def get_asset(asset_id: str) -> tuple[dict, bytes]:
     return record, path.read_bytes()
 
 
+def _is_live_parent(asset_id: str, idx: dict) -> bool:
+    """True when a non-trashed asset still cites this one as parent or reference.
+
+    A child cannot exist without its reference image: if the parent disappeared
+    the child would lose the image it was generated from. So a parent with live
+    children is protected - the children go first, then the parent.
+    """
+    for other_id, other in idx.items():
+        if other_id == asset_id or other.get("trashed"):
+            continue
+        if str(other.get("parent") or "") == asset_id:
+            return True
+        if asset_id in [str(r) for r in (other.get("ref_parents") or [])]:
+            return True
+    return False
+
+
+def delete_block_reason(asset_id: str, index: dict | None = None) -> str:
+    """Empty string when the asset may be deleted, else the reason it may not."""
+    idx = index if index is not None else load_index()
+    record = idx.get(str(asset_id))
+    if not record or record.get("trashed"):
+        return ""
+    if _is_live_parent(str(asset_id), idx):
+        return ("This image is the reference for other images. Delete its children "
+                "first - a child cannot outlive its reference image.")
+    return ""
+
+
 def delete_asset(asset_id: str, index: dict | None = None, persist: bool = True) -> bool:
     """Move an asset to the trash (soft delete).
 
     Deleting used to unlink the file immediately, which is unforgiving in a
     library of 88 images. The file now stays until it is purged, so restore is
     instant and safe.
+
+    A reference image that still has live children is refused: the children must
+    be deleted first so every child keeps access to the image it came from.
     """
     with _INDEX_LOCK:
         idx = index if index is not None else load_index()
         record = idx.get(asset_id)
         if not record:
             return False
+        if persist and _is_live_parent(str(asset_id), idx):
+            raise ie.ImageError(
+                "This image still has child generations. Delete those children first - "
+                "a child cannot outlive its reference image."
+            )
         record["trashed"] = True
         record["trashed_at"] = time.time()
         if persist:
@@ -534,13 +615,22 @@ def restore_asset(asset_id: str) -> bool:
 def purge_asset(asset_id: str) -> bool:
     """Permanently remove one asset and its files."""
     with _INDEX_LOCK:
-        return _purge(asset_id, dict(load_index()), True)
+        index = dict(load_index())
+        if _is_live_parent(str(asset_id), index):
+            raise ie.ImageError(
+                "This image still has child generations. Delete those children first - "
+                "a child cannot outlive its reference image."
+            )
+        return _purge(asset_id, index, True)
 
 
 def empty_trash() -> int:
     with _INDEX_LOCK:
         index = dict(load_index())
         ids = [a for a, r in index.items() if r.get("trashed")]
+        # Trashing a parent is already refused while children live, but a purge
+        # must not be able to orphan one either.
+        ids = [a for a in ids if not _is_live_parent(str(a), index)]
         for asset_id in ids:
             _purge(asset_id, index, False)
         if ids:
@@ -565,6 +655,86 @@ def _purge(asset_id: str, idx: dict, persist: bool) -> bool:
     return True
 
 
+def _model_catalog_map() -> dict[str, dict]:
+    """Map catalogue model id -> its trimmed catalogue entry, best effort."""
+    out: dict[str, dict] = {}
+    try:
+        for kind in ("image", "upscale"):
+            for model in client().model_catalog().get(kind, []):
+                mid = str(model.get("id") or "")
+                if mid:
+                    out[mid] = model
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _model_cost_usd(record: dict, catalog: dict[str, dict]) -> float | None:
+    """USD cost of one generation, resolved from the model's own pricing.
+
+    Mirrors the store's assetCostUsd: the asset's saved settings pick the
+    resolution/quality tier, falling back to the catalogue defaults, then the
+    flat generation price. Returns None when the model or price is unknown.
+    """
+    model = catalog.get(str(record.get("model") or ""))
+    if not model:
+        return None
+    pricing = model.get("pricing") or {}
+    constraints = model.get("constraints") or {}
+    settings = record.get("settings") or {}
+
+    def _usd(value):
+        if isinstance(value, dict) and isinstance(value.get("usd"), (int, float)):
+            return float(value["usd"])
+        return None
+
+    tiers = constraints.get("resolutions") or []
+    resolution = settings.get("resolution") if settings.get("resolution") in tiers else (
+        constraints.get("defaultResolution") or (tiers[0] if tiers else None)
+    )
+    qualities = constraints.get("qualities") or []
+    quality = settings.get("quality") if settings.get("quality") in qualities else (
+        constraints.get("defaultQuality") or (qualities[0] if qualities else None)
+    )
+
+    by_quality = pricing.get("quality")
+    if isinstance(by_quality, dict) and resolution in by_quality:
+        levels = by_quality.get(resolution) or {}
+        level = quality if quality in levels else (next(iter(levels), None))
+        usd = _usd((levels.get(level) or {}) if level else None)
+        if usd is not None:
+            return usd
+
+    by_res = pricing.get("resolutions")
+    if isinstance(by_res, dict) and by_res:
+        if resolution in by_res:
+            usd = _usd(by_res.get(resolution))
+            if usd is not None:
+                return usd
+        usd = _usd(next(iter(by_res.values())))
+        if usd is not None:
+            return usd
+
+    return _usd(pricing.get("generation"))
+
+
+def _model_display(model, names: dict[str, str]) -> str:
+    """Readable model name for a sheet tile caption."""
+    mid = str(model or "").strip()
+    if not mid:
+        return "model unknown"
+    return names.get(mid) or mid
+
+
+def _tile_model_line(record: dict, catalog: dict[str, dict]) -> str:
+    """Model name plus the price paid for that image, e.g. 'Krea v2 Medium - $0.04'."""
+    name = _model_display(record.get("model"), {k: (v.get("name") or k) for k, v in catalog.items()})
+    usd = _model_cost_usd(record, catalog)
+    if usd is None:
+        return name
+    return f"{name} - ${usd:.2f}"
+
+
 def contact_sheet(asset_ids: list[str], columns: int = 3, cell: int = 420) -> dict:
     """Compose selected assets into one labelled PNG grid.
 
@@ -578,6 +748,7 @@ def contact_sheet(asset_ids: list[str], columns: int = 3, cell: int = 420) -> di
     ids = ids[:24]
     columns = max(1, min(6, int(columns or 3)))
 
+    catalog = _model_catalog_map()
     tiles = []
     for asset_id in ids:
         try:
@@ -590,12 +761,14 @@ def contact_sheet(asset_ids: list[str], columns: int = 3, cell: int = 420) -> di
         resized = image.resize(
             (max(1, int(width * scale)), max(1, int(height * scale))), ie.Image.LANCZOS
         )
-        tiles.append((resized, asset_label(record)))
+        tiles.append((resized, asset_label(record), _tile_model_line(record, catalog),
+                      _model_display(record.get("model"),
+                                     {k: (v.get("name") or k) for k, v in catalog.items()})))
 
     if not tiles:
         raise ie.ImageError("None of the selected images could be read.")
 
-    caption_h = 34
+    caption_h = 56
     pad = 14
     rows = (len(tiles) + columns - 1) // columns
     sheet_w = pad + columns * (cell + pad)
@@ -611,10 +784,12 @@ def contact_sheet(asset_ids: list[str], columns: int = 3, cell: int = 420) -> di
         from usr.plugins.agent0studio.helpers import fonts as font_registry
 
         font = PILImageFont.truetype(font_registry.resolve("inter"), 15)
+        mfont = PILImageFont.truetype(font_registry.resolve("inter"), 13)
     except Exception:  # noqa: BLE001
         font = PILImageFont.load_default()
+        mfont = font
 
-    for index, (tile, caption) in enumerate(tiles):
+    for index, (tile, caption, model_name, _plain) in enumerate(tiles):
         column = index % columns
         row = index // columns
         x = pad + column * (cell + pad)
@@ -624,14 +799,24 @@ def contact_sheet(asset_ids: list[str], columns: int = 3, cell: int = 420) -> di
         oy = y + (cell - tile.height) // 2
         sheet.paste(tile, (ox, oy))
         text = caption if len(caption) <= 46 else caption[:43].rstrip() + "..."
-        draw.text((x + 2, y + cell + 8), text, font=font, fill=(215, 215, 225))
+        draw.text((x + 2, y + cell + 6), text, font=font, fill=(215, 215, 225))
+        # The model is what the sheet is for: name it on every tile so a
+        # multi-model comparison is readable without opening the library.
+        if model_name:
+            mtext = model_name if len(model_name) <= 52 else model_name[:49].rstrip() + "..."
+            try:
+                mfont = PILImageFont.truetype(font_registry.resolve("inter"), 13)
+            except Exception:  # noqa: BLE001
+                mfont = font
+            draw.text((x + 2, y + cell + 30), mtext, font=mfont, fill=(255, 214, 102))
 
     data, mime = ie.encode_bytes(sheet, "png")
     record = add_asset(
         data, mime,
         {"kind": "contact_sheet", "op": "contact_sheet",
          "prompt": f"contact sheet of {len(tiles)} image(s)",
-         "count": len(tiles)},
+         "count": len(tiles),
+         "models": [plain for _, _, _, plain in tiles if plain]},
         image=sheet,
     )
     record["url"] = f"/api/plugins/agent0studio/media?id={record['id']}"
@@ -725,6 +910,72 @@ def save_projects(projects: dict[str, dict]) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         tmp.replace(PROJECTS_PATH)
+
+
+def load_model_status() -> dict[str, dict]:
+    """Per-model status flags recorded at runtime (e.g. pricing unavailable)."""
+    ensure_dirs()
+    try:
+        raw = MODEL_STATUS_PATH.read_text("utf-8", errors="ignore")
+        data = json.loads(raw) if raw.strip() else {}
+        if isinstance(data, dict):
+            return {str(k): v for k, v in data.items() if isinstance(v, dict)}
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
+def save_model_status(status: dict[str, dict]) -> None:
+    ensure_dirs()
+    payload = json.dumps(status, indent=1)
+    with _INDEX_LOCK:
+        tmp = MODEL_STATUS_PATH.with_suffix(f".tmp{os.getpid()}")
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        tmp.replace(MODEL_STATUS_PATH)
+
+
+def mark_model_unavailable(model_id: str, reason: str = "") -> None:
+    """Remember that the gateway refused this model (e.g. pricing unavailable).
+
+    The Editing picker shows an "unavailable" flag so the user does not pick
+    it and wait for the same failure. The mark expires after MODEL_UNAVAILABLE_TTL.
+    """
+    model_id = str(model_id or "").strip()
+    if not model_id:
+        return
+    status = load_model_status()
+    status[model_id] = {"unavailable": True, "reason": str(reason or "")[:200],
+                        "at": time.time()}
+    save_model_status(status)
+
+
+def clear_model_unavailable(model_id: str) -> None:
+    model_id = str(model_id or "").strip()
+    if not model_id:
+        return
+    status = load_model_status()
+    if model_id in status:
+        status.pop(model_id, None)
+        save_model_status(status)
+
+
+def unavailable_models(now: float | None = None) -> dict[str, str]:
+    """model id -> reason for models currently flagged unavailable (not expired)."""
+    now = time.time() if now is None else now
+    out: dict[str, str] = {}
+    for model_id, rec in load_model_status().items():
+        if not rec.get("unavailable"):
+            continue
+        try:
+            at = float(rec.get("at") or 0)
+        except (TypeError, ValueError):
+            at = 0.0
+        if now - at <= MODEL_UNAVAILABLE_TTL:
+            out[model_id] = str(rec.get("reason") or "")
+    return out
 
 
 def create_project(name: str) -> dict:
@@ -826,7 +1077,8 @@ def asset_label(record: dict) -> str:
 
 def list_assets(page: int = 1, per_page: int = 40, folder=None,
                 favorites: bool = False, sort: str = "newest",
-                q: str = "", project=None, prompt_exact=None) -> dict:
+                q: str = "", project=None, prompt_exact=None,
+                batch=None) -> dict:
     """List library assets with optional folder / favourite / text filters.
 
     `q` searches the whole library (not just the visible page) across prompt,
@@ -842,6 +1094,13 @@ def list_assets(page: int = 1, per_page: int = 40, folder=None,
     if prompt_exact is not None:
         wanted_prompt = str(prompt_exact)
         records = [r for r in records if str(r.get("prompt") or "") == wanted_prompt]
+
+    # A run id stamped on every image one generation/edit run produced. It is
+    # the only trustworthy batch key: matching on the prompt alone merged a
+    # generation with an unrelated edit that happened to share the wording.
+    if batch is not None:
+        wanted_batch = str(batch)
+        records = [r for r in records if str(r.get("batch") or "") == wanted_batch]
 
     needle = str(q or "").strip().lower()
     if needle:
@@ -968,11 +1227,17 @@ def _dupe_key(record: dict):
     prompt = " ".join(str(record.get("prompt") or "").split()).lower()
     if not prompt:
         return None
+    # Parent, references and seed are part of the identity: an edit and a
+    # generation that share a prompt are not copies of each other, and two
+    # fresh seeds are two different renders.
     return (
         prompt,
         str(record.get("model") or ""),
         int(record.get("width") or 0),
         int(record.get("height") or 0),
+        str(record.get("parent") or ""),
+        tuple(str(r) for r in (record.get("ref_parents") or [])),
+        record.get("seed"),
     )
 
 
@@ -996,12 +1261,20 @@ def duplicate_map(index: dict | None = None) -> dict[str, int]:
 
 
 def _redundant(dupes: dict[str, int]) -> int:
+    """Number of removable copies across all duplicate groups.
+
+    ``dupes`` maps *every* asset of a group of size N to N, so a group of 3
+    appears three times in the values. Divide by the group size to recover
+    the number of groups; otherwise the copies are counted twice.
+    """
     counts: dict[int, int] = {}
     for size in dupes.values():
         counts[size] = counts.get(size, 0) + 1
     redundant = 0
-    for size, groups in counts.items():
-        redundant += (size - 1) * groups
+    for size, assets in counts.items():
+        if size < 2:
+            continue
+        redundant += (size - 1) * (assets // size)
     return redundant
 
 
@@ -1027,7 +1300,11 @@ def trash_duplicates() -> int:
             if asset_id == keep:
                 continue
             record = index.get(asset_id)
-            if not record:
+            if not record or record.get("trashed"):
+                continue
+            # Duplicate cleanup used to trash a parent whose children still
+            # live, and the children lost the reference image they came from.
+            if _is_live_parent(str(asset_id), index):
                 continue
             record["trashed"] = True
             record["trashed_at"] = time.time()
@@ -1244,6 +1521,40 @@ def resolve_image(value) -> bytes:
     if text.startswith("data:") and "," in text:
         text = text.split(",", 1)[1]
     return base64.b64decode(text)
+
+def health() -> dict:
+    """Non-destructive health report: counts, orphans, missing files, backup.
+
+    Read-only so the UI can show it without touching the library. Anything it
+    flags is repaired by the next load_index() reconcile pass.
+    """
+    ensure_dirs()
+    index = load_index(repair=False)
+    live = [r for r in index.values() if not r.get("trashed")]
+    trashed = [r for r in index.values() if r.get("trashed")]
+    missing = [r["id"] for r in index.values()
+               if not (LIB_DIR / str(r.get("file") or "")).is_file()]
+    try:
+        on_disk = {p.stem for p in LIB_DIR.iterdir()
+                   if p.is_file() and p.suffix.lower() in (".png", ".webp", ".jpg", ".jpeg", ".gif")}
+    except Exception:  # noqa: BLE001
+        on_disk = set()
+    orphans = sorted(on_disk - set(index))
+    thumbs = {p.name[:-4] for p in THUMB_DIR.iterdir() if p.name.endswith(".b64")}
+    backup = INDEX_PATH.with_suffix(".json.bak")
+    return {
+        "live": len(live), "trashed": len(trashed), "total": len(index),
+        "missing_files": missing[:20],
+        "orphan_files": orphans[:20],
+        "orphan_count": len(orphans),
+        "missing_thumbs": len([r for r in live if r["id"] not in thumbs]),
+        "library_limit": int(config().get("library_limit") or 500),
+        "index_bytes": INDEX_PATH.stat().st_size if INDEX_PATH.exists() else 0,
+        "backup_bytes": backup.stat().st_size if backup.exists() else 0,
+        "backup_age_s": (time.time() - backup.stat().st_mtime) if backup.exists() else None,
+        "duplicates": _redundant(duplicate_map(index)),
+    }
+
 
 def public_error(exc: Exception) -> dict:
     return {"ok": False, "error": str(exc) or exc.__class__.__name__}

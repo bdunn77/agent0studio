@@ -1,16 +1,25 @@
 """Agent Zero API client for Agent0 Studio.
 
 Verified surface (probed live against https://llm.agent-zero.ai):
-  GET  /v1/models?type=image|upscale|text|all
+  GET  /v1/models?type=image|inpaint|upscale|text|all
   POST /v1/image/generate   -> {"images": ["<base64>"]}
+  POST /v1/image/edit       -> the edited image itself (raw bytes + Content-Type)
   POST /v1/chat/completions -> OpenAI compatible, vision capable
 
 Accepted generate fields (zod strict schema): model, prompt, negative_prompt,
 seed, steps, cfg_scale, style_preset, hide_watermark, safe_mode,
 transparent_background, aspect_ratio, resolution, quality, width, height,
 style_references, lora_strength, embed_exif_metadata, format.
-Image/mask inputs are NOT accepted by the gateway, so editing is performed by
-the local image engine inside this plugin.
+
+The editing models are listed under `type=inpaint` (40 of them). `/image/edit`
+takes a strict body (model, prompt, image, output_format, resolution,
+aspect_ratio, safe_mode, enhance_prompt, transparent_background) and returns
+image bytes, NOT JSON. It rejects `quality`, `format`, `seed` and any mask or
+multi-image fields (verified 400), so a masked patch is blended locally by
+`image_engine.masked_composite` (doodles are composited over the picture with
+`overlay_doodle`). `/image/multi-edit` exists on the gateway but its pricing
+validator currently refuses it (400), so multi-image edits fall back to the
+single-image edit with the first picture.
 """
 
 from __future__ import annotations
@@ -32,6 +41,20 @@ ALLOWED_GENERATE_KEYS = {
     "aspect_ratio", "resolution", "quality", "width", "height", "variants",
     "style_references", "lora_strength", "embed_exif_metadata", "format",
 }
+# /image/edit accepts only this strict subset (verified live: quality, format,
+# seed, mask and extra image fields all return 400).
+ALLOWED_EDIT_KEYS = {
+    "model", "prompt", "image", "output_format", "resolution", "aspect_ratio",
+    "safe_mode", "enhance_prompt", "transparent_background",
+    "disable_prompt_optimization_thinking",
+}
+# /image/multi-edit (the gateway route for edit models that take several input
+# images, maxInputImages in their constraints): modelId + images[], no `model`.
+ALLOWED_MULTI_EDIT_KEYS = {
+    "modelId", "prompt", "images", "output_format", "resolution", "aspect_ratio",
+    "quality", "safe_mode", "transparent_background",
+}
+MULTI_EDIT_DEFAULT_CAP = 3  # Venice docs: cap is 3 unless maxInputImages says otherwise
 FORMATS = {"jpeg", "png", "webp"}
 
 
@@ -98,8 +121,13 @@ class A0Client:
         self._models_cache: dict[str, tuple[float, list[dict]]] = {}
 
     # ---------------------------------------------------------------- plumbing
-    def _request(self, method: str, path: str, body: dict | None = None,
-                 timeout: int | None = None) -> dict:
+    def _request_raw(self, method: str, path: str, body: dict | None = None,
+                     timeout: int | None = None) -> tuple[bytes, dict]:
+        """Send a request and return (body bytes, headers).
+
+        /v1/image/edit answers with the image itself rather than JSON, so the
+        text lanes keep `_request` (json) while edits read the bytes here.
+        """
         if not self.api_key:
             raise ApiError("Agent Zero API key is not configured "
                            "(set API_KEY_A0_VENICE).")
@@ -118,8 +146,7 @@ class A0Client:
                                          headers=headers)
             try:
                 with urllib.request.urlopen(req, timeout=timeout or self.timeout) as resp:
-                    raw = resp.read()
-                return json.loads(raw) if raw else {}
+                    return resp.read(), dict(resp.headers.items())
             except urllib.error.HTTPError as exc:
                 raw = exc.read()
                 text = raw.decode("utf-8", "replace")
@@ -138,9 +165,12 @@ class A0Client:
                     ) or text
                 message = str(message)[:500]
                 # Gateway rate-limits *errors* per minute; back off and retry.
+                # 502/503/504 and upstream "pricing unavailable" are left to the
+                # caller's own retry (generate._edit_with_retry / _generate_with_retry)
+                # so a failing model is not retried 3x inside 2x outside = 6 times.
                 if exc.code == 429 and attempt < 2:
                     last = ApiError(message, exc.code, detail)
-                    time.sleep(4 * (attempt + 1))
+                    time.sleep(2 * (attempt + 1))
                     continue
                 raise ApiError(message, exc.code, detail) from None
             except urllib.error.URLError as exc:
@@ -151,22 +181,33 @@ class A0Client:
                 raise last from None
         raise last or ApiError("Request failed")
 
+    def _request(self, method: str, path: str, body: dict | None = None,
+                 timeout: int | None = None) -> dict:
+        raw, _headers = self._request_raw(method, path, body, timeout)
+        return json.loads(raw) if raw else {}
+
     # ------------------------------------------------------------------ models
-    def list_models(self, kind: str = "image", ttl: int = 600) -> list[dict]:
+    def list_models(self, kind: str = "image", ttl: int = 600,
+                    force: bool = False) -> list[dict]:
+        """Fetch the model catalogue for one kind.
+
+        `force=True` skips the in-memory cache so a newly released model shows
+        up immediately (the catalogue auto-refresh uses it).
+        """
         cached = self._models_cache.get(kind)
-        if cached and (time.time() - cached[0]) < ttl:
+        if not force and cached and (time.time() - cached[0]) < ttl:
             return cached[1]
         payload = self._request("GET", f"/models?type={kind}", timeout=60)
         models = payload.get("data") or []
         self._models_cache[kind] = (time.time(), models)
         return models
 
-    def model_catalog(self) -> dict[str, list[dict]]:
+    def model_catalog(self, force: bool = False) -> dict[str, list[dict]]:
         """Return trimmed catalogue entries grouped by kind."""
-        out: dict[str, list[dict]] = {"image": [], "upscale": []}
+        out: dict[str, list[dict]] = {"image": [], "inpaint": [], "upscale": []}
         for kind in out:
             try:
-                models = self.list_models(kind)
+                models = self.list_models(kind, force=force)
             except ApiError:
                 models = []
             for model in models:
@@ -192,12 +233,13 @@ class A0Client:
 
     def _constraints_for(self, model_id: str) -> dict:
         """Return the real constraint block for a model (empty when unknown)."""
-        try:
-            for model in self.list_models("image"):
-                if model.get("id") == model_id:
-                    return (model.get("model_spec") or {}).get("constraints") or {}
-        except ApiError:
-            return {}
+        for kind in ("image", "inpaint"):
+            try:
+                for model in self.list_models(kind):
+                    if model.get("id") == model_id:
+                        return (model.get("model_spec") or {}).get("constraints") or {}
+            except ApiError:
+                continue
         return {}
 
     def conform_payload(self, body: dict) -> dict:
@@ -283,13 +325,43 @@ class A0Client:
         prompt = str(body.get("prompt") or "")
         if limit and len(prompt) > limit:
             body["prompt"] = prompt[:limit]
+        if limit and isinstance(body.get("negative_prompt"), str) and len(body["negative_prompt"]) > limit:
+            body["negative_prompt"] = body["negative_prompt"][:limit]
+
+        # Documented ranges (Venice API schema): cfg_scale 0 < x <= 20,
+        # lora_strength 0..100. Clamp instead of letting the gateway 400.
+        if "cfg_scale" in body:
+            try:
+                body["cfg_scale"] = max(0.1, min(20.0, float(body["cfg_scale"])))
+            except (TypeError, ValueError):
+                body.pop("cfg_scale", None)
+        if "lora_strength" in body:
+            try:
+                body["lora_strength"] = max(0, min(100, int(body["lora_strength"])))
+            except (TypeError, ValueError):
+                body.pop("lora_strength", None)
 
         if not constraints.get("supportsTransparentBackground"):
             body.pop("transparent_background", None)
+        elif body.get("transparent_background") and str(body.get("format", "")).lower() in ("jpeg", "jpg"):
+            # Transparent background requires png or webp (Venice schema).
+            body["format"] = "png"
 
         # A 4K PNG exceeds the gateway's response-body limit (502); WebP fits.
         if str(body.get("resolution", "")).upper() == "4K" and str(body.get("format", "")).lower() == "png":
             body["format"] = "webp"
+
+        # Style references are per model: a model that does not accept them has
+        # them dropped, and a model that caps them takes only the first N. The
+        # UI keeps references attached across model changes, so a run may carry
+        # references into models that cannot use them.
+        if "style_references" in body:
+            refs = body.get("style_references")
+            max_refs = int(constraints.get("maxStyleReferences") or 0)
+            if not max_refs:
+                body.pop("style_references", None)
+            elif isinstance(refs, list) and len(refs) > max_refs:
+                body["style_references"] = refs[:max_refs]
         return body
 
     # ---------------------------------------------------------------- generate
@@ -367,6 +439,196 @@ class A0Client:
                              if k not in ("model", "prompt", "style_references")},
             }))
         return out
+
+    def conform_edit_payload(self, body: dict) -> dict:
+        """Normalize a /image/edit body to the edit model's real rules.
+
+        Edit models have the same sizing families as image models (resolution
+        tiers, aspect ratios or auto) but the endpoint takes a strict schema:
+        no quality, steps, seed or negative_prompt, and `auto` as the aspect
+        ratio infers the size from the source image.
+        """
+        model_id = body.get("model")
+        constraints = self._constraints_for(model_id) if model_id else {}
+        if not constraints:
+            return body
+        resolutions = constraints.get("resolutions") or []
+        ratios = constraints.get("aspectRatios") or []
+        if resolutions:
+            if body.get("resolution") not in resolutions:
+                body["resolution"] = constraints.get("defaultResolution") or resolutions[0]
+        else:
+            body.pop("resolution", None)
+        if ratios:
+            if body.get("aspect_ratio") not in ratios:
+                body["aspect_ratio"] = "auto" if "auto" in ratios else ratios[0]
+        else:
+            body.pop("aspect_ratio", None)
+        limit = int(constraints.get("promptCharacterLimit") or 0)
+        if limit:
+            prompt = str(body.get("prompt") or "")
+            if len(prompt) > limit:
+                body["prompt"] = prompt[:limit]
+        if not constraints.get("supportsTransparentBackground"):
+            body.pop("transparent_background", None)
+        elif body.get("transparent_background") and str(body.get("output_format") or "").lower() in ("jpeg", "jpg"):
+            body["output_format"] = "png"
+        for key in ("quality", "steps", "seed", "format", "negative_prompt"):
+            body.pop(key, None)
+        return body
+
+    # ------------------------------------------------------------------ edit
+    def edit(self, payload: dict) -> GeneratedImage:
+        """Run one AI image edit (POST /image/edit).
+
+        The gateway answers with the edited image bytes (Content-Type header),
+        not JSON, and the source may be a data URL, raw base64 or an HTTP URL.
+        """
+        body = {k: v for k, v in payload.items()
+                if k in ALLOWED_EDIT_KEYS and v not in (None, "")}
+        model_id = str(body.get("model") or "").strip()
+        if not model_id:
+            raise ApiError("Choose an image editing model first.")
+        if not str(body.get("prompt") or "").strip():
+            raise ApiError("Describe the edit you want.")
+        image = body.get("image")
+        if not image:
+            raise ApiError("No source image supplied.")
+        if isinstance(image, (bytes, bytearray)):
+            body["image"] = ("data:image/png;base64,"
+                             + base64.b64encode(bytes(image)).decode())
+        elif isinstance(image, str) and not image.startswith(("data:", "http://", "https://")):
+            body["image"] = "data:image/png;base64," + image.replace("\n", "")
+        fmt = str(body.get("output_format") or payload.get("format") or "").strip().lower()
+        if fmt in ("jpg", "jpe"):
+            fmt = "jpeg"
+        if fmt in FORMATS:
+            body["output_format"] = fmt
+        else:
+            body.pop("output_format", None)
+        body = self.conform_edit_payload(dict(body))
+
+        try:
+            raw, headers = self._request_raw("POST", "/image/edit", body)
+        except ApiError as exc:
+            if ("transparent background is not supported" in str(exc).lower()
+                    and "transparent_background" in body):
+                body.pop("transparent_background", None)
+                raw, headers = self._request_raw("POST", "/image/edit", body)
+            else:
+                raise
+        lower = {k.lower(): v for k, v in headers.items()}
+        mime = str(lower.get("content-type") or "").split(";")[0].strip()
+        if not mime.startswith("image/"):
+            mime = _detect_mime(raw)
+        if not raw or mime == "application/octet-stream":
+            raise ApiError("The API returned no image data.")
+        return GeneratedImage(data=raw, mime=mime, meta={
+            "model": lower.get("x-venice-model-id") or body.get("model"),
+            "prompt": body.get("prompt"),
+            "blurred": str(lower.get("x-venice-is-blurred") or "").lower() == "true",
+            "violation": str(lower.get("x-venice-is-content-violation") or "").lower() == "true",
+            "settings": {k: v for k, v in body.items()
+                         if k not in ("model", "prompt", "image")},
+        })
+
+    def conform_multi_edit_payload(self, body: dict) -> dict:
+        """Normalize a /image/multi-edit body (modelId + images list)."""
+        model_id = body.get("modelId")
+        constraints = self._constraints_for(model_id) if model_id else {}
+        if not constraints:
+            return body
+        resolutions = constraints.get("resolutions") or []
+        ratios = constraints.get("aspectRatios") or []
+        if resolutions:
+            if body.get("resolution") not in resolutions:
+                body["resolution"] = constraints.get("defaultResolution") or resolutions[0]
+        else:
+            body.pop("resolution", None)
+        if ratios and body.get("aspect_ratio") not in ratios:
+            body["aspect_ratio"] = "auto" if "auto" in ratios else ratios[0]
+        qualities = constraints.get("qualities") or []
+        if qualities:
+            if body.get("quality") not in qualities:
+                body["quality"] = constraints.get("defaultQuality") or qualities[0]
+        else:
+            body.pop("quality", None)
+        limit = int(constraints.get("promptCharacterLimit") or 0)
+        if limit and len(str(body.get("prompt") or "")) > limit:
+            body["prompt"] = str(body["prompt"])[:limit]
+        if not constraints.get("supportsTransparentBackground"):
+            body.pop("transparent_background", None)
+        elif body.get("transparent_background") and str(body.get("output_format") or "").lower() in ("jpeg", "jpg"):
+            body["output_format"] = "png"
+        max_inputs = int(constraints.get("maxInputImages") or 0)
+        if not max_inputs:
+            max_inputs = MULTI_EDIT_DEFAULT_CAP if constraints.get("combineImages") else 1
+        images = body.get("images")
+        if isinstance(images, list) and len(images) > max_inputs:
+            body["images"] = images[:max_inputs]
+        return body
+
+    def multi_edit(self, payload: dict) -> GeneratedImage:
+        """Edit with SEVERAL input images (POST /image/multi-edit).
+
+        `payload` = {modelId, prompt, images:[data urls], resolution?,
+        quality?, output_format?, aspect_ratio?, safe_mode?, transparent_background?}.
+        The gateway answers with image bytes like /image/edit.
+        """
+        body = {k: v for k, v in payload.items()
+                if k in ALLOWED_MULTI_EDIT_KEYS and v not in (None, "", [])}
+        model_id = str(body.get("modelId") or "").strip()
+        if not model_id:
+            raise ApiError("Choose an image editing model first.")
+        if not str(body.get("prompt") or "").strip():
+            raise ApiError("Describe the edit you want.")
+        images = body.get("images") or []
+        if not isinstance(images, list) or not images:
+            raise ApiError("No source image supplied.")
+        cleaned = []
+        for entry in images:
+            if isinstance(entry, (bytes, bytearray)):
+                cleaned.append("data:image/png;base64," + base64.b64encode(bytes(entry)).decode())
+            elif isinstance(entry, str) and entry.strip():
+                if not entry.startswith(("data:", "http://", "https://")):
+                    entry = "data:image/png;base64," + entry.replace("\n", "")
+                cleaned.append(entry)
+        if not cleaned:
+            raise ApiError("No source image supplied.")
+        body["images"] = cleaned
+        fmt = str(body.get("output_format") or payload.get("format") or "").strip().lower()
+        if fmt in ("jpg", "jpe"):
+            fmt = "jpeg"
+        if fmt in FORMATS:
+            body["output_format"] = fmt
+        else:
+            body.pop("output_format", None)
+        body = self.conform_multi_edit_payload(dict(body))
+
+        try:
+            raw, headers = self._request_raw("POST", "/image/multi-edit", body)
+        except ApiError as exc:
+            if ("transparent background is not supported" in str(exc).lower()
+                    and "transparent_background" in body):
+                body.pop("transparent_background", None)
+                raw, headers = self._request_raw("POST", "/image/multi-edit", body)
+            else:
+                raise
+        lower = {k.lower(): v for k, v in headers.items()}
+        mime = str(lower.get("content-type") or "").split(";")[0].strip()
+        if not mime.startswith("image/"):
+            mime = _detect_mime(raw)
+        if not raw or mime == "application/octet-stream":
+            raise ApiError("The API returned no image data.")
+        return GeneratedImage(data=raw, mime=mime, meta={
+            "model": lower.get("x-venice-model-id") or body.get("modelId"),
+            "prompt": body.get("prompt"),
+            "blurred": str(lower.get("x-venice-is-blurred") or "").lower() == "true",
+            "violation": str(lower.get("x-venice-is-content-violation") or "").lower() == "true",
+            "inputs": len(cleaned),
+            "settings": {k: v for k, v in body.items()
+                         if k not in ("modelId", "prompt", "images")},
+        })
 
     # ------------------------------------------------------------- vision chat
     def chat(self, model: str, messages: list[dict], max_tokens: int = 900,

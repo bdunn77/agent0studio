@@ -28,12 +28,13 @@ plugin's own `data/` directory and are removed with the plugin.
 
 | Area | Features |
 |---|---|
-| Create | Prompt, negative prompt, image model picker (54 models as of the last check) with per-model aspect ratios / resolutions / qualities / steps, style presets, image count 1-4, seed, CFG, transparent background, watermark and safe-mode toggles, output format (WEBP / PNG / JPEG) |
+| Create | Prompt, negative prompt, model picker over the live catalogue (auto-refreshed; 55 image + 40 edit models at the last check) showing each model's real aspect ratios / resolutions / qualities / steps, style presets, image count 1-12 (total cap 32/run), seed, CFG, transparent background, watermark and safe-mode toggles, output format (WEBP / PNG / JPEG) |
 | Multi-model | Pick any number of models for one run; each result is tagged with the model that made it, and failures are named per model with a Retry button |
 | Prompt tools | Enhance prompt, Expand prompt, From image (writes a prompt by looking at your picture), Surprise (instant, offline), AI invents, Remix, 10 detailed starter templates, saved prompts |
 | Adjust | Brightness, contrast, saturation, sharpness, blur, warmth — non-destructive, always applied against the original |
 | Remove background | Local AI segmentation (rembg / ONNX ISNet or U²-Net), with alpha-matting edge refinement; falls back to border flood fill when the AI stack is unavailable |
 | Resize and crop | Upscale 1.5x–4x, resize in pixels, interactive crop with 8 handles and ratio locks (free / 1:1 / 4:3 / 3:4 / 16:9 / 9:16) |
+| AI edit | Image editing models (`type=inpaint`, 40 models) via `/v1/image/edit`, whole-image, **mask** (only the painted area is reworked) or **doodle** (a coloured sketch drawn over the picture — say what each colour becomes), up to each model's `maxInputImages` references, stroke undo, softness and colour-match blending; models the gateway refuses are flagged unavailable |
 | Other edits | Rotate, flip horizontal/vertical, flatten transparency |
 | Text on image | 28 bundled fonts (plus a system fallback), size, colour, outline, left/centre/right alignment, multi-line, dragged into place on the canvas |
 | Chat | Vision chat about the current image; simple edits (adjust / remove background / upscale) are executed and returned as a picture, and "create an image of …" generates one inline |
@@ -46,9 +47,12 @@ search, Ctrl/Cmd+S export original, Esc closes the topmost overlay, Left/Right s
 
 ## How images are made and edited
 
-The Agent Zero gateway exposes two things this plugin uses:
+The Agent Zero gateway exposes three things this plugin uses:
 
 - `POST /v1/image/generate` — text-to-image generation.
+- `POST /v1/image/edit` — AI image editing with the `type=inpaint` edit models (40 of them,
+e.g. `flux-3-1-image-fast-edit` from $0.02, `nano-banana-2-edit`, `gpt-image-2-6-*`, `qwen-image-3-*`).
+  The answer is the edited image bytes, not JSON.
 - `POST /v1/chat/completions` — chat and vision chat.
 
 Everything else — removing a background, upscaling, adjusting, cropping, rotating, adding
@@ -56,10 +60,48 @@ text — runs **locally in Python** inside the plugin (`helpers/image_engine.py`
 numpy, plus `helpers/segmentation.py` for AI background removal). Those tools work offline
 and cost nothing beyond the plugin install.
 
-The gateway does not route an image-edit or inpainting endpoint (the model catalogue lists
-`*-edit` models but `/v1/image/generate` rejects them), so this plugin does not offer
-inpainting, mask painting, or AI image-to-image editing. It also cannot make video or audio:
-the A0 key does not expose those models, and the Video/Audio tabs are disabled for that reason.
+### AI edit: whole picture, mask, doodle, references
+
+The 40 editing models (`type=inpaint`) can be picked two ways: in the main model selector
+(an **Editing** filter lists them) or in **Tools → AI edit**. Either way the prompt is the
+edit instruction, and the picture being edited is the attached reference (or, when nothing
+is attached, whatever is on the canvas).
+
+Three ways to steer an edit, all local (Venice's edit endpoints have **no mask channel**):
+
+- **Whole picture** — write the instruction and press **AI edit image**; the picture goes to
+  `/v1/image/edit` as-is.
+- **Mask** — paint over an area, then edit. The plugin crops the canvas to the painted area's
+  bounding box (grown to >= 256 px), sends only that crop, and blends the answer back through
+  the feathered alpha mask (`masked_composite`, optional **Match colour**, softness slider).
+- **Doodle** — sketch in colours over the picture and describe what each colour becomes
+  ("a dog in the blue doodle and a bird in the green doodle"). 16 swatches + a colour picker,
+  brush/eraser, stroke undo. The sketch is composited over the image (85% opacity) and that
+  composite is sent as the source; the model sees the coloured strokes in the prompt's context.
+
+**References / multi-image.** Each edit model takes up to its `maxInputImages` input images
+(3-16: Flux 3.1 = 10, GPT Image 2.x = 16, Nano Banana = 14 ...). The References picker accepts
+that many. The plugin tries `POST /v1/image/multi-edit` with all of them; if the Agent Zero
+gateway refuses that route (it currently answers `400 Invalid or unsupported image pricing
+parameters`), the run falls back to the single-image edit with the first picture and says so.
+
+**Unavailable models.** A model the gateway refuses with *pricing unavailable* is recorded in
+`data/model_status.json` and marked **unavailable** in the pickers (disabled) for 12 hours, so
+you don't pick it and wait for the same failure.
+
+**Model catalogue.** The catalogue (image, edit, upscale, vision chat) is loaded live from
+`GET /v1/models` with every model's real constraints, and re-fetched every 10 minutes (and on
+tab focus, or with the **↻** button) so newly released models show up without a reload. When
+a new model appears a notice names it.
+
+**Per-model capabilities are enforced**: resolutions, aspect ratios, qualities, steps, prompt
+character limits, transparent background, reference caps and input-image caps all come from
+the live catalogue; the UI hides what a model cannot accept and the backend strips anything
+extra before sending.
+
+The gateway does not proxy `/image/upscale` (upscale stays local). The plugin cannot make
+video or audio: the A0 key does not expose those models, and the Video/Audio tabs are disabled
+for that reason.
 
 ### Per-model request rules
 
@@ -96,6 +138,7 @@ those models automatically.
 | `request_timeout` | Seconds per API request |
 | `library_limit` | Maximum assets kept in the library index |
 | `max_style_references` | Maximum attached style references |
+| `catalog_refresh_seconds` | How often the model catalogue is re-fetched (default 600) |
 
 The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE`
 (Agent Zero's `a0_venice` provider key).
@@ -114,7 +157,7 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 |---|---|
 | `hooks.py` | install / update / uninstall lifecycle: directories and dependency install |
 | `api/` | thin handlers: `models`, `generate`, `edit`, `prompt`, `chat`, `library`, `media`, `asset_info`, `fontfile`, `status`, `reload` |
-| `helpers/a0_client.py` | the only network surface: models catalogue, image generation, chat |
+| `helpers/a0_client.py` | the only network surface: models catalogue (image + inpaint/edit), image generation, image edit, chat |
 | `helpers/image_engine.py` | local image operations with PIL + numpy |
 | `helpers/segmentation.py` | AI background removal via rembg / ONNX (optional) |
 | `helpers/studio.py` | config, API key resolution, library index and storage |
@@ -126,8 +169,13 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 
 ## Limitations
 
-- Text-to-image and chat only from the gateway; all editing is local (no inpainting, no
-  AI upscaler model, no video or audio).
+- The gateway routes text-to-image, single-image edit (`/v1/image/edit`) and chat. It does
+  not price `/image/multi-edit` (multi-image edits fall back to the first image with a note)
+  and does not proxy `/image/upscale` (upscale stays local). No video or audio.
+- Venice's edit endpoints accept no mask channel, so mask and doodle are applied locally
+  (crop + composite, or coloured sketch over the picture).
+- Some editing models intermittently answer `pricing unavailable` upstream; they are flagged
+  unavailable for 12 hours after a refusal.
 - Vision chat reads a downscaled copy of the canvas (768 px WebP), so very fine detail may
   not be noticed by the chat model.
 - AI background removal needs `rembg` + `onnxruntime` in the framework runtime; without them
@@ -136,6 +184,75 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
   same seed.
 
 ## Changelog
+
+### 1.39.0 — publish-readiness pass
+
+- Removed 52 leftover backup files (all ignored by `.gitignore` now), cleaned the manifest
+  description and refreshed the README to match the current feature set.
+
+### 1.38.0 — doodle mode
+
+- **Doodle** alongside **Mask** in Tools → AI edit: sketch in colours (16 swatches + colour
+  picker, brush/eraser, stroke undo), the sketch is composited over the picture and sent with
+  the prompt ("a dog in the blue doodle and a bird in the green doodle").
+
+### 1.37.0 — catalogue auto-update
+
+- The model catalogue is re-fetched every 10 minutes, on tab focus and via a **↻** button;
+  newly released models appear with their real constraints and raise a notice.
+
+### 1.36.0 — per-model capability enforcement
+
+- The UI hides every control a model cannot accept (quality on edit models, style preset /
+  negative prompt / seed / CFG / steps / watermark / auto-enhance on edit models, the
+  reference-strength slider where it is ignored) and bounds cfg_scale, lora_strength, seed,
+  negative-prompt length and transparent + JPEG combinations; the backend clamps the same.
+
+### 1.35.0 — multi-reference edits
+
+- Edit models accept up to their `maxInputImages` references; the backend calls
+  `/v1/image/multi-edit` for 2+ images and falls back to the first image with a note when the
+  gateway refuses that route.
+
+### 1.34.0 — AI editing lane (edit models) + efficiency pass
+
+- Editing models (40, `type=inpaint`) are first-class in the main model selector and
+  the filter dropdown (**Editing**); attach the picture to edit (or use the canvas)
+  and the prompt becomes the edit instruction. Mask brush: only the masked crop is
+  edited, blended back through the feathered alpha mask (optional colour match).
+- Efficiency, mirroring the generation lane: the source image is decoded and
+  re-encoded once per run (shared by every model and every image); a 1K edit
+  uploads at most 1280 px, other tiers 2048 px, JPEG q92 unless the picture has
+  alpha; N images = N `/v1/image/edit` calls run in parallel (up to 4) with
+  models also parallelised (up to 8); the `/edit` handler runs off the event loop
+  (`asyncio.to_thread`); transient retries are owned by one layer (no 3x2 stack),
+  `pricing unavailable` is never retried; auto-enhance never rewrites an edit
+  instruction; the cost line says "per edit".
+- Gateway rules enforced: edit input >= 256 px per side (tiny sources upscaled),
+  edit models listed by `type=inpaint`, strict edit body (`quality`/`format`/
+  `seed`/mask rejected -> dropped client-side).
+
+### 1.20.0 — copy image to the clipboard
+
+- New **Copy image** button everywhere you look at a picture: next to Download above the
+  canvas, in the full-size viewer bar, in the library thumbnail hover strip and in the image
+  details panel. One click puts the pixels on the clipboard so Ctrl+V drops it straight into
+  an X/Twitter post, Discord, Slack, a document or any image editor.
+- Images are normalised to PNG on the way (browsers only accept PNG on the image clipboard),
+  so WEBP and JPEG outputs copy the same way as PNG.
+- New store helpers `copyImageToClipboard(src, message)`, `copyCanvasImage()`,
+  `copyInfoImage()`, `copyLibraryImage(item)`; honest error toast when the browser has no
+  async clipboard image support, pointing at Download instead.
+
+### 1.18.3 — cost beside the model name in Compare
+
+- Each card in the Compare view now shows the price of that image next to its model name
+  (`muse-image $0.02`, `luma-uni-1 $0.05`, `luma-uni-1-max $0.12`), resolved from the model
+  catalogue and the settings the image was actually generated with. Reference card included.
+- Compare items now carry their saved `settings` through every path (library pick, same-prompt
+  reload, batch/generate/variation/chat results) so the price reflects the real resolution /
+  quality tier instead of the catalogue default.
+- New store helper `assetCostLabel(rec)`; hidden when a model has no catalogue price.
 
 ### 1.18.2 — no model cap per run
 

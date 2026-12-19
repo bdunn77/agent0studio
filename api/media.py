@@ -25,6 +25,48 @@ class Media(ApiHandler):
         return False
 
     async def process(self, input: dict, request: Request) -> dict | Response:
+        # Multi-download: ?ids=id1,id2,...&preset=web returns ONE zip. Browsers
+        # show a separate save prompt for every link click, so a selection of
+        # several images used to fire a burst of them; a single zip is one save.
+        preset = str(request.args.get("preset") or "").strip().lower()
+        ids_param = str(request.args.get("ids") or "").strip()
+        if ids_param:
+            ids = [x.strip() for x in ids_param.split(",") if x.strip()]
+            if not ids:
+                return Response("Missing ids", status=400, mimetype="text/plain")
+            if len(ids) > 200:
+                return Response("Too many ids", status=400, mimetype="text/plain")
+            import io as _io
+            import zipfile as _zipfile
+            chosen = preset if preset in studio.EXPORT_PRESETS else "web"
+            buffer = _io.BytesIO()
+            used: dict[str, int] = {}
+            added = 0
+            with _zipfile.ZipFile(buffer, "w", _zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+                for asset_id in ids:
+                    try:
+                        data, _mime, filename = studio.export_asset(asset_id, chosen)
+                    except Exception:  # noqa: BLE001
+                        continue  # a missing/deleted id drops out, the rest ship
+                    # Names repeat when a preset yields the same stem twice.
+                    if filename in used:
+                        used[filename] += 1
+                        stem, dot, ext = filename.partition(".")
+                        filename = f"{stem}-{used[filename]}" + (("." + ext) if dot else "")
+                    else:
+                        used[filename] = 0
+                    zf.writestr(filename, data)
+                    added += 1
+            if not added:
+                return Response("Nothing to export", status=404, mimetype="text/plain")
+            blob = buffer.getvalue()
+            zipname = f"agent0studio-{chosen}-{added}-images.zip"
+            response = Response(blob, mimetype="application/zip")
+            response.headers["Content-Disposition"] = f'attachment; filename="{zipname}"'
+            response.headers["Content-Length"] = str(len(blob))
+            response.headers["Cache-Control"] = "private, no-store"
+            return response
+
         asset_id = str(request.args.get("id") or "").strip()
         kind = str(request.args.get("kind") or "full").strip().lower()
 
@@ -48,6 +90,7 @@ class Media(ApiHandler):
         # Named export presets (web / instagram / print / transparent / original)
         # re-encode on the fly and download as an attachment.
         preset = str(request.args.get("preset") or "").strip().lower()
+
         if preset and preset in studio.EXPORT_PRESETS:
             try:
                 data, mime, filename = studio.export_asset(asset_id, preset)

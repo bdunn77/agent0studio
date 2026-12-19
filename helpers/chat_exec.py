@@ -13,6 +13,7 @@ as an action button instead.
 from __future__ import annotations
 
 import io
+import time
 
 from PIL import Image
 
@@ -22,6 +23,251 @@ AUTO_OPS = {"adjust", "remove_bg", "upscale"}
 
 
 MAX_IMAGES_PER_REQUEST = 8
+MAX_BATCH_IMAGES = 16
+
+# Failures that are worth one more attempt: the gateway rate-limits errors per
+# minute and upstream 502s happen, so a single dropped model in a ten-model run
+# is usually recovered by retrying.
+_TRANSIENT = (
+    "429", "rate limit", "too many", "timeout", "timed out", "502", "503",
+    "504", "bad gateway", "unavailable", "connection reset", "temporarily",
+)
+
+
+def _short_reason(exc: Exception) -> str:
+    text = " ".join(str(exc).split()) or exc.__class__.__name__
+    return text if len(text) <= 160 else text[:157].rstrip() + "..."
+
+
+def _generate_with_retry(client, payload: dict, attempts: int = 2):
+    last = None
+    for attempt in range(attempts):
+        try:
+            return client.generate(payload)
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            low = str(exc).lower()
+            if attempt + 1 >= attempts or not any(marker in low for marker in _TRANSIENT):
+                raise
+            time.sleep(1.5 + attempt)
+    if last:
+        raise last
+
+
+MAX_PARALLEL_MODELS = 8
+
+
+def generate_plan(client, plan: dict) -> dict:
+    """Run a multi-model plan and report what each model actually produced.
+
+    One failing model must not discard the others, and the caller needs to know
+    which models failed and why: a chat reply that says "10 images" when three
+    models errored is dishonest. Returns made/failures/used instead of raising,
+    so the endpoint can still return the partial batch with an honest summary.
+
+    Models run IN PARALLEL (bounded by MAX_PARALLEL_MODELS): the gateway accepts
+    overlapping renders (measured: 2 concurrent 1K renders ~4.8s wall vs ~6s for
+    one sequential), so a five-model comparison takes one model's time, not
+    five. Results are collected in the ORIGINAL pick order so the batch order is
+    stable, and each model still fulfils its own count sequentially.
+    """
+    prompt = str(plan.get("prompt") or "").strip()
+    if not prompt:
+        raise ValueError("No prompt to generate from.")
+
+    aspect = plan.get("aspect_ratio") or None
+    resolution = plan.get("resolution") or None
+    quality = plan.get("quality") or None
+    transparent = bool(plan.get("transparent"))
+    negative = str(plan.get("negative_prompt") or "").strip() or None
+
+    picked = plan.get("picks") or []
+    # Agentic recovery: when the user did NOT name a model, a failed model is
+    # replaced by the next best unused one from this pool instead of returning
+    # fewer images than asked. A failure measured in production: flux-3-1-image
+    # rejecting a prompt with a content-policy error dropped one of five.
+    alts = [str(m) for m in (plan.get("alts") or []) if m] if not plan.get("named") else []
+    substitutions: list[dict] = []
+    budget = MAX_BATCH_IMAGES
+    made: list[tuple[bytes, str, dict]] = []
+    failures: list[dict] = []
+    used: list[dict] = []
+
+    def _run_model(model: str, count: int, reason: str):
+        """Generate `count` images from one model; returns (produced, error).
+
+        Runs without touching shared state, so it is safe in a worker thread.
+        The final `index` is assigned later, in collection order.
+
+        When the count exceeds one gateway call's variant cap (4 at 1K, 2 at 2K,
+        1 at 4K), the batches for THIS model now run concurrently too - a
+        10-image single-model ask is 3 parallel calls instead of 3 serial ones.
+        Short deliveries are topped up in a follow-up round.
+        """
+        produced_local: list[tuple[bytes, str, dict]] = []
+        error_local = ""
+        tier = str(resolution or "").strip().upper()
+        batch_cap = 1 if tier in ("4K", "1.5K") else (2 if tier == "2K" else 4)
+
+        def _one_batch(batch: int):
+            payload = {
+                "model": model,
+                "prompt": prompt,
+                "format": "webp",
+                "hide_watermark": True,
+                "transparent_background": transparent,
+                "variants": batch,
+            }
+            if aspect:
+                payload["aspect_ratio"] = aspect
+            if resolution:
+                payload["resolution"] = resolution
+            if quality:
+                payload["quality"] = quality
+            if negative:
+                payload["negative_prompt"] = negative
+            try:
+                generated = _generate_with_retry(client, payload)
+            except Exception as exc:  # noqa: BLE001
+                return [], _short_reason(exc)
+            if not generated:
+                return [], "The model returned no image."
+            out = []
+            for entry in generated[:batch]:
+                out.append((entry.data, entry.mime, {
+                    "op": "generate",
+                    "model": model,
+                    "prompt": prompt,
+                    "engine": "a0-api",
+                    "aspect_ratio": aspect,
+                    "resolution": resolution,
+                    "quality": quality,
+                    "count": count,
+                    "reason": reason,
+                }))
+            return out, ""
+
+        remaining_local = count
+        rounds = 0
+        while remaining_local > 0 and rounds < 3:
+            rounds += 1
+            sizes: list[int] = []
+            left = remaining_local
+            while left > 0:
+                sizes.append(min(batch_cap, left))
+                left -= batch_cap
+            if len(sizes) == 1:
+                got, err = _one_batch(sizes[0])
+                batches = [(got, err)]
+            else:
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=min(len(sizes), 4),
+                                        thread_name_prefix="a0studio-batch") as pool:
+                    batches = list(pool.map(_one_batch, sizes))
+            got_this_round = 0
+            for got, err in batches:
+                if got:
+                    produced_local.extend(got)
+                    got_this_round += len(got)
+                elif err:
+                    error_local = error_local or err
+            if got_this_round == 0:
+                break  # nothing came back: do not loop again
+            remaining_local -= got_this_round
+        return produced_local, error_local
+
+    # --- build the job list -------------------------------------------------
+    jobs: list[dict] = []
+    for pick in picked:
+        model = str(pick.get("model") or "").strip()
+        try:
+            count = int(pick.get("count") or 1)
+        except (TypeError, ValueError):
+            count = 1
+        if not model or count <= 0:
+            continue
+        jobs.append({"model": model, "count": count,
+                     "reason": str(pick.get("reason") or "")})
+
+    # --- run them in parallel (bounded) -------------------------------------
+    results: list[tuple[list, str] | None] = [None] * len(jobs)
+    workers = max(1, min(MAX_PARALLEL_MODELS, len(jobs)))
+    if workers <= 1:
+        for i, job in enumerate(jobs):
+            results[i] = _run_model(job["model"], job["count"], job["reason"])
+    else:
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        with ThreadPoolExecutor(max_workers=workers,
+                                thread_name_prefix="a0studio-gen") as pool:
+            futures = {
+                pool.submit(_run_model, job["model"], job["count"], job["reason"]): i
+                for i, job in enumerate(jobs)
+            }
+            for fut in as_completed(futures):
+                i = futures[fut]
+                try:
+                    results[i] = fut.result()
+                except Exception as exc:  # noqa: BLE001
+                    results[i] = ([], _short_reason(exc))
+
+    # --- collect in original order, substituting for short/failed runs ------
+    def _append(produced_list):
+        for item in produced_list:
+            meta = dict(item[2])
+            meta["index"] = len(made) + 1
+            made.append((item[0], item[1], meta))
+
+    for job, res in zip(jobs, results):
+        model, count = job["model"], job["count"]
+        produced, error = res if res else ([], "no result")
+
+        if len(produced) < count and alts:
+            missing = count - len(produced)
+            while missing > 0 and alts and budget - len(made) - len(produced) > 0:
+                replacement = alts.pop(0)
+                extra, extra_error = _run_model(replacement, missing, "auto-fallback")
+                if extra:
+                    produced = list(produced) + list(extra)
+                    substitutions.append({
+                        "failed": model,
+                        "replaced_with": replacement,
+                        "count": len(extra),
+                        "reason": error or extra_error or "short batch",
+                    })
+                    failures.append({"model": model,
+                                     "error": (error or "short batch") + f" (replaced by {replacement})"})
+                    missing -= len(extra)
+                else:
+                    failures.append({"model": replacement, "error": extra_error or "no image"})
+            if len(produced) >= count:
+                error = ""
+
+        if len(produced) < count:
+            detail = error or f"returned {len(produced)} of {count} images"
+            failures.append({"model": model, "error": detail})
+        if produced:
+            took = len(produced)
+            if budget - len(made) < took:
+                produced = produced[: max(0, budget - len(made))]
+                took = len(produced)
+            if took:
+                _append(produced)
+                # Attribute every image to the model that ACTUALLY produced it.
+                # A fallback image was previously counted under the failed
+                # model's name, so the reply named the wrong producer.
+                by_model: dict[str, int] = {}
+                for item in produced:
+                    meta_m = str((item[2] or {}).get("model") or model)
+                    by_model[meta_m] = by_model.get(meta_m, 0) + 1
+                for meta_m, n_made in by_model.items():
+                    reason = job["reason"] if meta_m == model else "auto-fallback"
+                    used.append({"model": meta_m, "count": n_made, "reason": reason})
+                budget -= took
+
+    if not made and not failures:
+        raise ValueError("The image API returned nothing.")
+    return {"made": made, "failures": failures, "used": used,
+            "substitutions": substitutions}
 
 
 def generate_images(client, prompt: str, model: str,

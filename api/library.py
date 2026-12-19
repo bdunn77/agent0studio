@@ -19,6 +19,7 @@ class Library(ApiHandler):
                     q=str(input.get("q") or ""),
                     project=input.get("project"),
                     prompt_exact=input.get("prompt_exact"),
+                    batch=input.get("batch"),
                 )}
             if action == "create_folder":
                 return {"ok": True, "folder": studio.create_folder(str(input.get("name") or "")),
@@ -50,8 +51,21 @@ class Library(ApiHandler):
                 return {"ok": True, "asset": {**record, "data": encoded}}
             if action == "delete":
                 # Soft delete: the file stays until it is purged.
-                moved = studio.delete_asset(str(input.get("id") or ""))
+                asset_id = str(input.get("id") or "")
+                reason = studio.delete_block_reason(asset_id)
+                if reason:
+                    return {"ok": False, "error": reason, "blocked": True}
+                moved = studio.delete_asset(asset_id)
                 return {"ok": True, "trashed": moved, "trash_count": len(studio.list_trash(200))}
+            if action == "health":
+                return {"ok": True, **studio.health()}
+            if action == "repair":
+                # Force a reconcile pass and report what it found.
+                studio._INDEX_CACHE["key"] = None
+                before = studio.health()
+                studio.load_index(repair=True)
+                after = studio.health()
+                return {"ok": True, "before": before, "after": after}
             if action == "trash":
                 return {"ok": True, "items": studio.list_trash(input.get("limit") or 60)}
             if action == "restore":
@@ -89,11 +103,36 @@ class Library(ApiHandler):
             if action == "batch":
                 # Apply one action to many ids: trash / restore / favorite / folder.
                 ids = [str(x) for x in (input.get("ids") or []) if str(x).strip()]
+                requested_total = len(ids)
                 verb = str(input.get("verb") or "").strip()
                 folder = str(input.get("folder") or "")
                 favorite = bool(input.get("value", True))
                 done = 0
-                for asset_id in ids:
+                blocked: list[str] = []
+                remaining = list(ids)
+                if verb == "trash":
+                    # A reference image may only go once its children are gone,
+                    # so keep retrying: a batch holding both child and parent
+                    # still ends with the parent deleted, child first.
+                    rest = list(ids)
+                    for _pass in range(len(rest) + 1):
+                        if not rest:
+                            break
+                        progressed = False
+                        leftover: list[str] = []
+                        for asset_id in rest:
+                            if studio.delete_block_reason(asset_id):
+                                leftover.append(asset_id)
+                                continue
+                            if studio.delete_asset(asset_id):
+                                done += 1
+                                progressed = True
+                        rest = leftover
+                        if not progressed:
+                            break
+                    blocked = rest
+                    remaining = []
+                for asset_id in remaining:
                     try:
                         if verb == "trash":
                             done += 1 if studio.delete_asset(asset_id) else 0
@@ -110,7 +149,8 @@ class Library(ApiHandler):
                             done += 1
                     except Exception:  # noqa: BLE001
                         continue
-                return {"ok": True, "affected": done, "requested": len(ids), "verb": verb}
+                return {"ok": True, "affected": done, "requested": requested_total,
+                        "blocked": blocked, "verb": verb}
             return {"ok": False, "error": f"Unknown library action: {action}"}
         except Exception as exc:  # noqa: BLE001
             return studio.public_error(exc)
