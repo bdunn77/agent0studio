@@ -326,6 +326,7 @@ class Edit(ApiHandler):
                 )
                 url = f"/api/plugins/agent0studio/media?id={record['id']}"
                 record["url"] = url
+                record["thumb_url"] = studio.thumb_url(record["id"])
             # When the asset is saved the browser loads the cached URL, so no
             # multi-megabyte base64 payload is sent back over JSON.
             encoded = None if url else base64.b64encode(blob).decode()

@@ -38,7 +38,8 @@ plugin's own `data/` directory and are removed with the plugin.
 | Other edits | Rotate, flip horizontal/vertical, flatten transparency |
 | Text on image | 28 bundled fonts (plus a system fallback), size, colour, outline, left/centre/right alignment, multi-line, dragged into place on the canvas |
 | Chat | Vision chat about the current image; simple edits (adjust / remove background / upscale) are executed and returned as a picture, and "create an image of …" generates one inline |
-| Library | Persistent on-disk library with thumbnails, search, sort, favourites, folders, projects, trash with restore, duplicate cleanup, contact sheet, image details with provenance |
+| Library | Persistent on-disk library with thumbnails, search, sort, favourites, projects (collections with subprojects), trash with restore, duplicate cleanup, contact sheet, image details with provenance, paste an image from the clipboard (Ctrl+V) |
+| Canvas | Two-press trash button for the image on the canvas (moves it to the trash and clears every view in one step), favourite toggle, upload, info, copy |
 | Viewing | Zoom 25–400%, 1:1, full-size fit-to-screen viewer, before/after (A/B) comparison picked by thumbnail, arrow-key navigation, timeline |
 | Export | Presets for web / Instagram / print / transparent / original, with prompt, model and seed embedded in PNG/WEBP exports |
 
@@ -185,6 +186,37 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 
 ## Changelog
 
+### 1.41.0 — paste an image from the clipboard
+
+- **Ctrl+V anywhere inside the studio** now imports an image from the clipboard: the picture is
+  stored in the library (labelled `pasted image ...`, searchable, reusable from **From library**)
+  and attached as a reference in the same step — the model switch rules are the same as Upload.
+- New **Paste image** buttons: under References (adds to library + attaches as reference) and in
+  the Library toolbar (adds to the library only). Uses `navigator.clipboard.read()`; if the
+  browser blocks it, the toast points at Ctrl+V.
+- Text pasting is untouched: a text field with text on the clipboard keeps its normal paste.
+- Backend: new `import` action on the `library` API (`studio.import_asset`) — validates the bytes
+  with Pillow, stores the real detected format (PNG/JPEG/WEBP/GIF; others re-encoded to PNG),
+  and `asset_label` now honours an explicit `label` (the pasted file name when there is one).
+
+### 1.40.0 — projects, canvas trash and trash sync
+
+- **Projects** are now a real tree: collections with **+ Sub** subprojects, rename and delete from the
+  library toolbar; deleting a project keeps its images unassigned; filtering by a parent project
+  shows its subprojects' images too. The old free-text folder field is gone.
+- **Canvas trash button** (two-press confirm) moves the image on the canvas to the trash and clears
+  every view in one step; rebuilding-proof against reference images (children first).
+- **Trash sync**: deleting, restoring, purging or emptying now refreshes the library grid, the
+  timeline, the trash count and the strip / compare strip under the canvas together, so no view
+  keeps showing an image that is already in the trash.
+- **Timeline** tab is selection-aware (Ctrl/Cmd+click toggle, Shift range, Ctrl+A select all) and
+  re-renders after batch actions.
+- **Image details** panel (Info) gained favourite, download and in-panel move-to-trash.
+- **Library API**: `import` action (validated Pillow import for pasted images) and `same_run_count`
+  on `asset_info`.
+- **Publish readiness**: removed the leftover `.bak-*` files and `__pycache__`, fixed two unused
+  imports/variables, and validated asset ids in the media handler.
+
 ### 1.39.0 — publish-readiness pass
 
 - Removed 52 leftover backup files (all ignored by `.gitignore` now), cleaned the manifest
@@ -284,4 +316,4 @@ thumbnails show a derived-image count.
 ### Earlier versions
 
 See the commit history — 1.0.0 through 1.17.0 built generation, local editing, library,
-projects, folders, comparison, export and the model selector.
+projects (collections), comparison, export and the model selector.

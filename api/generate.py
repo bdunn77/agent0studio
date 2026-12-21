@@ -214,6 +214,24 @@ class Generate(ApiHandler):
 
         client = studio.client()
         edit_ids = _edit_model_ids(client)
+        # References are attached: every model in the run must be able to use
+        # them (an editing model or a reference-capable model). A plain image
+        # model would silently ignore the reference, and recording it as a
+        # reference parent would make the UI claim a link that does not exist.
+        if ref_parents:
+            for model_id in models:
+                if model_id in edit_ids:
+                    continue
+                cons = client._constraints_for(model_id) or {}
+                max_refs = int(cons.get("maxStyleReferences") or 0)
+                if max_refs <= 0:
+                    return {"ok": False, "error": (
+                        f"{model_id} cannot use references - choose a reference or "
+                        "editing model, remove it, or clear the references.")}
+                if len(ref_parents) > max_refs:
+                    return {"ok": False, "error": (
+                        f"{model_id} takes at most {max_refs} reference(s) - remove "
+                        f"{len(ref_parents) - max_refs} or deselect that model.")}
         source_image = input.get("source_image") or None
         raw_sources = input.get("source_images")
         if not isinstance(raw_sources, list) or not raw_sources:
@@ -477,6 +495,7 @@ class Generate(ApiHandler):
                         },
                     )
                 record["url"] = f"/api/plugins/agent0studio/media?id={record['id']}"
+                record["thumb_url"] = studio.thumb_url(record["id"])
                 saved.append(record)
 
         if not saved:

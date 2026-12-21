@@ -22,6 +22,8 @@ const ADJUST_NEUTRAL = { brightness: 1, contrast: 1, saturation: 1, sharpness: 1
 
 // Catalogue auto-refresh timer (module scope: not reactive state).
 let catalogTimer = null;
+// Disarm timer for the canvas trash button (first press arms, second deletes).
+let canvasDeleteTimer = null;
 
 function money(value) {
   return value < 0.1 ? `$${value.toFixed(3)}` : `$${value.toFixed(2)}`;
@@ -47,7 +49,7 @@ export const store = createStore("agent0StudioStore", {
   // stays available while images render - a prompt edit cannot disturb a run
   // whose parameters were already snapshotted.
   promptBusy: false,
-  // Guard against out-of-order list responses: switching folder A -> B quickly
+  // Guard against out-of-order list responses: switching project A -> B quickly
   // could let a slow A response land after B and show the wrong grid.
   _libSeq: 0,
   // Generations are allowed to overlap: a second Generate must not wait for the
@@ -242,17 +244,16 @@ export const store = createStore("agent0StudioStore", {
   libraryLoadingMore: false,   // an infinite-scroll page request is in flight
   _libRestoreScroll: null,     // scroll offset to keep across a reload
   _libRestoring: false,        // a reload is swapping the grid; ignore scroll events
-  folder: "",
   project: "",          // "" = all projects
-  nameKind: "",        // "project" | "folder"
+  nameKind: "",        // "project"
   nameMode: "",        // "create" | "rename" | "delete"
   nameValue: "",
-  // Set when "+ New project…" / "+ New folder…" is picked from a batch
-  // dropdown: the images in the selection are filed/moved as soon as the
-  // inline name editor supplies a name. window.prompt is blocked here.
-  pendingBatch: null,   // {kind:"project"|"folder"}
+  nameParent: "",      // parent project id when creating a subproject
+  // Set when "+ New project…" is picked from the batch dropdown: the images
+  // in the selection are filed as soon as the inline name editor supplies a
+  // name. window.prompt is blocked here.
+  pendingBatch: null,   // {kind:"project"}
   projects: [],         // [{id, name, count, created}]
-  folderList: {},
   favoritesOnly: false,
   sortOrder: "newest",
   libraryQuery: "",
@@ -263,6 +264,7 @@ export const store = createStore("agent0StudioStore", {
   trashOpen: false,
   timelineItems: [],
   infoAsset: null,
+  infoConfirmTrash: false,
   infoLineage: null,   // {parent, ref_parents, children, child_count} for infoAsset
   dragActive: false,
 
@@ -292,6 +294,13 @@ export const store = createStore("agent0StudioStore", {
     const ids = new Set(list.map((i) => i.id).filter(Boolean));
     const counts = new Map();
     for (const item of list) {
+      // A child made by a model that cannot use references never actually used
+      // one, even if an older run recorded a link. Do not show a REFERENCE card
+      // for it.
+      if (item.model) {
+        const m = this.modelById(item.model);
+        if (m && !this.refModelsFor(m.id)) continue;
+      }
       const refs = new Set();
       if (item.parent) refs.add(String(item.parent));
       for (const r of item.ref_parents || []) if (r) refs.add(String(r));
@@ -313,6 +322,7 @@ export const store = createStore("agent0StudioStore", {
       id: refId,
       url: `${MEDIA}?id=${refId}`,
       thumb: meta.thumb || "",
+      thumb_url: meta.thumb_url || "",
       label: meta.label || meta.prompt || "reference image",
       model: meta.model || "",
       settings: meta.settings || {},
@@ -536,9 +546,9 @@ export const store = createStore("agent0StudioStore", {
   async onOpen() {
     if (this.ready) return;
     this.installShortcuts();
+    this.installPaste();
     this.loadSavedPrompts();
     this.loadSurpriseThemes();
-    this.loadProjects();
     await this.loadModels();
     // Restore only after the catalogue exists, so saved values can be checked
     // against real model constraints instead of trusted blindly.
@@ -549,7 +559,6 @@ export const store = createStore("agent0StudioStore", {
       this.selectedModels = this.modelsInSync;
     }
     await this.loadLibrary(1);
-    await this.loadFolders();
     this.ready = true;
     this._startCatalogTimer();
     // Owner comes back to the tab: refresh if the catalogue is older than half
@@ -568,6 +577,155 @@ export const store = createStore("agent0StudioStore", {
 
   cleanup() {
     if (catalogTimer) { clearInterval(catalogTimer); catalogTimer = null; }
+  },
+
+  // -------------------------------------------------------- clipboard paste
+  // Ctrl+V anywhere inside the studio: an image on the clipboard is stored
+  // in the library and attached as a reference (the same result as Upload).
+  // Text paste keeps working - a text field with text on the clipboard wins.
+  installPaste() {
+    if (this._pasteBound) return;
+    this._pasteBound = true;
+    document.addEventListener("paste", (event) => {
+      try {
+        if (!document.querySelector(".vs-root")) return;
+        const dt = event.clipboardData;
+        if (!dt) return;
+        const files = this._pastedFilesFrom(dt);
+        if (!files.length) return;
+        const el = document.activeElement;
+        const typing = el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
+        const text = typeof dt.getData === "function" ? dt.getData("text/plain") : "";
+        if (typing && text) return;   // pasting text into a field is a text paste
+        event.preventDefault();
+        this.importPastedImages(files, { attach: true });
+      } catch (err) { /* a paste must never break the UI */ }
+    });
+  },
+
+  _pastedFilesFrom(dt) {
+    const out = [];
+    const items = Array.from(dt.items || []);
+    for (const item of items) {
+      if (!item || item.kind !== "file") continue;
+      if (!String(item.type || "").startsWith("image/")) continue;
+      const file = typeof item.getAsFile === "function" ? item.getAsFile() : null;
+      if (file) out.push(file);
+    }
+    if (!out.length) {
+      for (const file of Array.from(dt.files || [])) {
+        if (file && String(file.type || "").startsWith("image/")) out.push(file);
+      }
+    }
+    return out;
+  },
+
+  // Read the clipboard from a button click (needs a user gesture; the browser
+  // may ask for permission once). Falls back to a hint when unavailable.
+  async _readClipboardImages() {
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.read !== "function") {
+        this._notify("info", "Press Ctrl+V inside the studio to paste an image - this browser cannot read the clipboard from a button");
+        return null;
+      }
+      const entries = await navigator.clipboard.read();
+      const files = [];
+      for (const entry of entries || []) {
+        const type = (entry.types || []).find((t) => String(t).startsWith("image/"));
+        if (!type) continue;
+        const blob = await entry.getType(type);
+        const ext = String(type.split("/")[1] || "png").replace("jpeg", "jpg");
+        files.push(new File([blob], `image.${ext}`, { type }));
+      }
+      if (!files.length) { this._notify("info", "The clipboard has no image"); return null; }
+      return files;
+    } catch (err) {
+      this._notify("info", "Clipboard access was blocked - press Ctrl+V inside the studio to paste the image");
+      return null;
+    }
+  },
+
+  // One entry point for a pasted image: store it in the library first (so it
+  // can be reused later from From library), then attach it as a reference.
+  async importPastedImages(files, opts) {
+    const list = Array.from(files || []).filter((f) => f && String(f.type || "").startsWith("image/"));
+    if (!list.length) return;
+    if (this._pasteBusy) { this._notify("info", "Still importing the previous image"); return; }
+    const attach = !(opts && opts.attach === false);
+    this._pasteBusy = true;
+    const added = [];
+    try {
+      for (const file of list.slice(0, 8)) {
+        const dataUrl = await new Promise((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => resolve("");
+          reader.readAsDataURL(file);
+        });
+        if (!dataUrl) { this._notify("error", "Could not read the pasted image"); continue; }
+        const name = String(file.name || "").trim();
+        const label = name && !/^image\.(png|jpe?g|webp|gif)$/i.test(name) ? name : "";
+        try {
+          const data = await this._call("library", { action: "import", data: dataUrl, label, source: "paste" });
+          if (data.asset && data.asset.id) added.push({ asset: data.asset, dataUrl });
+        } catch (err) {
+          this._notify("error", `Paste: ${err.message}`);
+        }
+      }
+    } finally {
+      this._pasteBusy = false;
+    }
+    if (!added.length) return;
+    await this.loadLibrary(1);
+    if (!attach) {
+      this._notify("success", added.length > 1 ? `${added.length} images added to the library` : "Image added to the library");
+      return;
+    }
+    const replace = this.supportsStyleRefs && this.refReplaceMode;
+    const queue = replace ? [added[0]] : added;
+    let attached = 0;
+    for (const entry of queue) {
+      if (this._attachStyleRef(entry.asset, entry.dataUrl)) attached += 1;
+    }
+    if (attached) {
+      this._notify("success", attached > 1
+        ? `${attached} images added to the library and attached as references (${this.styleRefs.length}/${this.refLimit})`
+        : `Pasted image added to the library and attached as a reference (${this.styleRefs.length}/${this.refLimit})`);
+    } else {
+      this._notify("info", `Added to the library - ${this.refLimit} reference(s) is the limit, so it was not attached`);
+    }
+  },
+
+  // Same checks as addRefFromLibrary, without a round trip: the bytes are
+  // already in hand from the paste.
+  _attachStyleRef(asset, dataUrl) {
+    if (!asset || !asset.id || !dataUrl) return false;
+    const limit = this.refLimit;
+    const replace = this.supportsStyleRefs && this.refReplaceMode;
+    if (!replace && this.styleRefs.length >= limit) return false;
+    if ((this.styleRefs || []).some((r) => r.assetId === asset.id)) return false;
+    if (replace) this.styleRefs = [];
+    this.styleRefs.push({
+      id: Math.random().toString(36).slice(2, 9),
+      assetId: asset.id,
+      dataUrl,
+      strength: 1,
+      label: asset.label || asset.prompt || "pasted image",
+    });
+    this._dropNonRefModels();
+    return true;
+  },
+
+  async pasteReferenceFromClipboard() {
+    const files = await this._readClipboardImages();
+    if (!files) return;
+    await this.importPastedImages(files, { attach: true });
+  },
+
+  async pasteImageToLibrary() {
+    const files = await this._readClipboardImages();
+    if (!files) return;
+    await this.importPastedImages(files, { attach: false });
   },
 
   // -------------------------------------------------------------- shortcuts
@@ -611,11 +769,19 @@ export const store = createStore("agent0StudioStore", {
           if (!typing && this.panel === "media" && (this.library || []).length) {
             this.selectPage();
             event.preventDefault();
+          } else if (!typing && this.panel === "timeline" && (this.timelineItems || []).length) {
+            this.selectTimelineAll();
+            event.preventDefault();
           }
           return;
         }
         if (key === "enter") {
-          if (this.canGenerate) { this.generate(); event.preventDefault(); }
+          // Text fields own their Ctrl+Enter (prompt textarea -> generate,
+          // chat textarea -> sendChat, inline inputs -> submit). Acting here
+          // too made one keypress start two generations.
+          const el = document.activeElement;
+          const typing = el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
+          if (!typing && this.canGenerate) { this.generate(); event.preventDefault(); }
           return;
         }
         if (key === "z") {
@@ -753,6 +919,7 @@ export const store = createStore("agent0StudioStore", {
     if (this.model && !this.selectedModels.includes(this.model)) {
       this.selectedModels = [this.model, ...this.selectedModels];
     }
+    this._dropNonRefModels();
     this.syncModelConstraints();
   },
 
@@ -941,6 +1108,30 @@ export const store = createStore("agent0StudioStore", {
     return !!m && (this._modelRefs(m) || m.is_edit);
   },
 
+  // A reference image is attached: ONLY models that can use it (reference-capable
+  // and editing models) may be chosen. Plain generation models are hidden from
+  // every selector and refused if requested another way.
+  get refsLockModels() { return (this.styleRefs || []).length > 0; },
+  get modelPool() {
+    const all = this.models || [];
+    if (!this.refsLockModels) return all;
+    return all.filter((m) => this.refModelsFor(m.id));
+  },
+
+  // A reference is attached but the selected model(s) cannot use it (or an old
+  // default such as z-image-turbo got restored somehow): drop those models and
+  // clear the primary when none remain, so the studio never keeps a model that
+  // would silently ignore the reference.
+  _dropNonRefModels() {
+    const current = this.activeModels;
+    if (!current.length) return;
+    const kept = current.filter((id) => this.refModelsFor(id));
+    if (kept.length === current.length) return;
+    this.selectedModels = kept;
+    this.model = kept[0] || "";
+    this.syncModelConstraints();
+  },
+
   setPrimaryModel(id) {
     // Empty id clears the selection (the "Choose a model…" placeholder).
     if (!id) {
@@ -951,6 +1142,10 @@ export const store = createStore("agent0StudioStore", {
     }
     const target = this.modelById(id);
     if (!target) return;
+    if (this.refsLockModels && !this.refModelsFor(id)) {
+      this._notify("info", `${target.name || target.id} cannot use references - choose a reference or editing model, or clear the references`);
+      return;
+    }
     const previous = this.model;
     this.model = id;
     // An editing model takes up to its maxInputImages: drop any extra.
@@ -976,6 +1171,11 @@ export const store = createStore("agent0StudioStore", {
     const list = [...this.activeModels];
     const at = list.indexOf(id);
     if (at >= 0) list.splice(at, 1); else {
+      if (this.refsLockModels && !this.refModelsFor(id)) {
+        const m = this.modelById(id);
+        this._notify("info", `${(m && (m.name || m.id)) || id} cannot use references - choose a reference or editing model, or clear the references`);
+        return;
+      }
       list.push(id);
     }
     // Deselecting the last model leaves NO model selected (no silent fallback).
@@ -993,6 +1193,7 @@ export const store = createStore("agent0StudioStore", {
     const id = el ? String(el.value || "") : "";
     const list = [...this.activeModels];
     if (!id || list.includes(id) || !this.modelById(id)) return;
+    if (this.refsLockModels && !this.refModelsFor(id)) return;
     if (el) el.value = "";
     list.push(id);
     list.sort((a, b) => this.models.findIndex((m) => m.id === a) - this.models.findIndex((m) => m.id === b));
@@ -1074,6 +1275,24 @@ export const store = createStore("agent0StudioStore", {
     if (this.activeModels.some((id) => (this.modelById(id) || {}).is_edit) && !(this.styleRefs || []).length) {
       return "Attach the image to edit (References → Upload / From library) or load it on the canvas";
     }
+    // A reference is attached: every selected model must be able to use it.
+    // A plain generation model would silently ignore the reference, so the
+    // run is blocked until the user picks a reference-capable or editing model
+    // (or clears the references).
+    if ((this.styleRefs || []).length) {
+      const chosen = this.activeModels.map((id) => this.modelById(id)).filter(Boolean);
+      const plain = chosen.filter((m) => !this.refModelsFor(m.id));
+      if (plain.length) {
+        const names = plain.map((m) => m.name || m.id).join(", ");
+        return `${names} cannot use references - choose a reference or editing model, remove ${plain.length > 1 ? "them" : "it"}, or clear the references`;
+      }
+      const over = chosen.find((m) => this._modelRefs(m)
+        && this.styleRefs.length > (((m.constraints || {}).maxStyleReferences) || 0));
+      if (over) {
+        const cap = ((over.constraints || {}).maxStyleReferences) || 0;
+        return `${over.name || over.id} takes ${cap} reference(s) - remove ${this.styleRefs.length - cap} or deselect it`;
+      }
+    }
     if (this.promptOverLimit) {
       return `Prompt is ${this.prompt.length} chars; the strictest selected model allows ${this.promptLimit}. Shorten it or drop that model.`;
     }
@@ -1102,8 +1321,7 @@ export const store = createStore("agent0StudioStore", {
         continue;
       }
       const cap = ((m.constraints || {}).maxStyleReferences) || 0;
-      if (!this._modelRefs(m) || !cap) parts.push(`${name} ignores the references`);
-      else if (this.styleRefs.length > cap) parts.push(`${name} uses the first ${cap}`);
+      if (this._modelRefs(m) && this.styleRefs.length > cap) parts.push(`${name} uses the first ${cap}`);
     }
     return parts.length ? parts.join(" · ") : "";
   },
@@ -1280,6 +1498,7 @@ export const store = createStore("agent0StudioStore", {
       const batch = images.map((img) => ({
         id: img.id,
         url: img.url || `${MEDIA}?id=${img.id}`,
+        thumb_url: img.thumb_url || "",
         model: img.model || "",
         settings: img.settings || {},
         width: img.width, height: img.height,
@@ -1340,6 +1559,7 @@ export const store = createStore("agent0StudioStore", {
     this.imageUrl = isMediaUrl ? raw : null;
     this.imageAssetId = (meta && meta.id) || null;
     this.currentAsset = meta || null;
+    this.disarmCanvasDelete();
     if (!meta || (meta.op !== "adjust" && meta.op !== "compare")) {
       this.adjustBase = dataUrl;
     }
@@ -1392,7 +1612,72 @@ export const store = createStore("agent0StudioStore", {
     this.redoStack = [];
     this.appliedAdjust = { ...ADJUST_NEUTRAL };
     this.resetAdjust();
+    this.disarmCanvasDelete();
     this._notify("info", "Canvas cleared");
+  },
+
+  // ------------------------------------------------------- canvas trash button
+  // Two-press delete for the image on the canvas: the first press arms the
+  // button (it turns red and reads "Confirm delete?"), the second press within
+  // a few seconds runs the delete. A library image goes to the trash
+  // (recoverable, and blocked while it is still a reference); a loose upload
+  // or local edit that has no library record is only taken off the canvas.
+  canvasDeleteArmed: false,
+  get canvasTrashLabel() { return "\u{1F5D1}"; },
+  get canvasTrashTitle() {
+    if (!this.image) return "Nothing on the canvas to delete";
+    if (this.canvasDeleteArmed) return "Press again to delete the image on the canvas";
+    return this.imageAssetId
+      ? "Move the canvas image to the trash (press twice to confirm)"
+      : "Take the canvas image off the canvas (press twice to confirm)";
+  },
+  disarmCanvasDelete() {
+    if (canvasDeleteTimer) { clearTimeout(canvasDeleteTimer); canvasDeleteTimer = null; }
+    this.canvasDeleteArmed = false;
+  },
+  armCanvasDelete() {
+    if (this.canvasDeleteArmed) {
+      this.disarmCanvasDelete();
+      return this.deleteCanvasImage();
+    }
+    if (!this.image) { this._notify("info", "Nothing on the canvas to delete"); return; }
+    if (this.libraryBusy) { this._notify("info", "Another library action is still running"); return; }
+    const id = this.imageAssetId;
+    const a = this.currentAsset || {};
+    if (id && a.id === id && Number(a.child_count || 0) > 0) {
+      this._notify("error",
+        "This image is the reference for other images. Delete its children first - a child cannot outlive its reference image.");
+      return;
+    }
+    this.canvasDeleteArmed = true;
+    if (canvasDeleteTimer) clearTimeout(canvasDeleteTimer);
+    canvasDeleteTimer = setTimeout(() => {
+      canvasDeleteTimer = null;
+      this.canvasDeleteArmed = false;
+    }, 8000);
+  },
+  async deleteCanvasImage() {
+    const id = this.imageAssetId;
+    if (!id) {
+      if (this.image) this.clearCanvas();
+      return;
+    }
+    const record = (this.currentAsset && this.currentAsset.id === id)
+      ? this.currentAsset
+      : ((this.library || []).find((x) => x && x.id === id) || { id });
+    const ok = await this.deleteAsset(record, true);
+    if (ok) {
+      this.imageUrl = null;
+      this.imageWidth = 0;
+      this.imageHeight = 0;
+      this.hasAlpha = false;
+      this.currentAsset = null;
+      this.adjustBase = null;
+      this.previousImage = null;
+      this.undoStack = [];
+      this.redoStack = [];
+      this.disarmCanvasDelete();
+    }
   },
 
   measureDisplay() {
@@ -1497,17 +1782,17 @@ export const store = createStore("agent0StudioStore", {
       .filter((b) => b && b.id && (!ref || b.id !== ref.id))
       .map((b) => ({
         id: b.id, label: b.label || b.model || b.id, model: b.model || "",
-        thumb: b.thumb || "", source: "batch",
+        thumb: b.thumb || "", thumb_url: b.thumb_url || "", source: "batch",
       }));
     const seen = new Set(batch.map((b) => b.id));
     if (ref) seen.add(ref.id);
     const library = (this.library || [])
       .filter((i) => i.id && !seen.has(i.id))
       .map((i) => ({ id: i.id, label: i.label || i.prompt || i.id, model: i.model || "",
-        thumb: i.thumb || "", source: "library" }));
+        thumb: i.thumb || "", thumb_url: i.thumb_url || "", source: "library" }));
     const first = ref ? [{
       id: ref.id, label: (ref.label || "reference image") + " (reference)",
-      model: ref.model || "", thumb: ref.thumb || "", source: "reference",
+      model: ref.model || "", thumb: ref.thumb || "", thumb_url: ref.thumb_url || "", source: "reference",
       isReference: true,
     }] : [];
     return [...first, ...batch, ...library];
@@ -1517,10 +1802,18 @@ export const store = createStore("agent0StudioStore", {
   abTarget: "before",
   abPicking: "",   // "" = collapsed, otherwise the slot being chosen
   setAbTarget(which) { this.abTarget = which === "after" ? "after" : "before"; },
-  compareThumb(item) {
-    if (item && item.thumb) return `data:image/jpeg;base64,${item.thumb}`;
-    const id = item && item.id;
+  // Thumbnails are served by the cacheable media endpoint (kind=thumb), so the
+  // library JSON no longer carries ~16 KB of base64 per image. Legacy inline
+  // base64 is still honoured when a record happens to carry it.
+  thumbSrc(item) {
+    if (!item) return "";
+    if (item.thumb_url) return item.thumb_url;
+    if (item.thumb) return `data:image/jpeg;base64,${item.thumb}`;
+    const id = item.id;
     return id ? `${MEDIA}?id=${encodeURIComponent(id)}&kind=thumb` : "";
+  },
+  compareThumb(item) {
+    return this.thumbSrc(item);
   },
   abPickChoice(choice) {
     if (!choice || !choice.id) return;
@@ -1656,6 +1949,7 @@ export const store = createStore("agent0StudioStore", {
       return (data.items || []).filter((it) => String(it.batch || "") === id).map((it) => ({
         id: it.id,
         url: `${MEDIA}?id=${it.id}`,
+        thumb_url: it.thumb_url || "",
         label: it.label || it.prompt || it.id,
         model: it.model || "",
         settings: it.settings || {},
@@ -1698,6 +1992,7 @@ export const store = createStore("agent0StudioStore", {
       return items.map((it) => ({
         id: it.id,
         url: `${MEDIA}?id=${it.id}`,
+        thumb_url: it.thumb_url || "",
         label: it.label || it.prompt || it.id,
         model: it.model || "",
         settings: it.settings || {},
@@ -1746,6 +2041,7 @@ export const store = createStore("agent0StudioStore", {
     const items = (batch || []).filter((b) => b && b.id).map((b) => ({
       id: b.id,
       url: b.url || `${MEDIA}?id=${b.id}`,
+      thumb_url: b.thumb_url || "",
       label: b.label || b.prompt || b.model || b.id,
       model: b.model || "",
       settings: b.settings || {},
@@ -1867,6 +2163,7 @@ export const store = createStore("agent0StudioStore", {
       // stay clickable there.
       this.lastBatch = (this.lastBatch || []).filter((b) => !gone.has(b.id));
       await this.reloadLibrary();
+      if (this.panel === "timeline" || (this.timelineItems || []).length) await this.loadTimeline();
       if (this.trashOpen) await this.loadTrash();
       this._notify("success", message);
       if ((this.compareBatch || []).length < 2 && !this.compareReference) this.closeCompare();
@@ -2853,6 +3150,7 @@ export const store = createStore("agent0StudioStore", {
           strength: 1,
           label: file.name || "upload",
         });
+        this._dropNonRefModels();
       };
       reader.readAsDataURL(file);
       added += 1;
@@ -2916,6 +3214,7 @@ export const store = createStore("agent0StudioStore", {
         strength: 1,
         label: item.label || item.prompt || "library image",
       });
+      this._dropNonRefModels();
       this._notify("success", `Added as reference (${this.styleRefs.length}/${limit})`);
     } catch (err) {
       this._notify("error", err.message);
@@ -3027,6 +3326,7 @@ export const store = createStore("agent0StudioStore", {
         strength: 1,
         label: (item && (item.label || item.prompt)) || "library image",
       });
+      this._dropNonRefModels();
       this.closeInfo();
       this.tab = "image";
       this._notify("success", `Added as reference (${this.styleRefs.length}/${limit}) - pick a reference-capable or editing model to use it`);
@@ -3213,17 +3513,16 @@ export const store = createStore("agent0StudioStore", {
         this.project = "";
       }
       // "" is the dropdown's "All" value, but the backend reads an explicit
-      // empty folder/project as "root folder only" / "unassigned only", which
-      // hid every filed image. Omit the filter entirely when it is "All".
+      // empty project as "unassigned only", which hid every filed image.
+      // Omit the filter entirely when it is "All".
       const payload = {
         action: "list", page: page || 1, per_page: 40,
         favorites: this.favoritesOnly, sort: this.sortOrder, q: this.libraryQuery || "",
       };
-      if (this.folder) payload.folder = this.folder;
       if (this.project) payload.project = this.project;
       const data = await this._call("library", payload);
       // A newer request superseded this one while it was in flight; its result
-      // describes an older folder/filter pair, so it must not touch state.
+      // describes an older project/filter pair, so it must not touch state.
       if (seq !== this._libSeq) return;
       const incoming = data.items || [];
       if (wantAppend) {
@@ -3245,11 +3544,7 @@ export const store = createStore("agent0StudioStore", {
           if (g) g.scrollTop = 0;
         });
       }
-      this.folderList = data.folders || this.folderList;
-      // A stale folder name used to filter every image out while the dropdown
-      // still read "All images"; reset it instead.
-      if (this.folder && !(this.folder in this.folderList)) this.folder = "";
-      // Same failure mode for projects: a deleted id filtered everything out
+      // A deleted project id used to filter every image out
       // while the dropdown still read "All projects".
       if (Array.isArray(data.projects)) this.projects = data.projects;
       if (this.project && !(data.projects || []).some((p) => p.id === this.project)) this.project = "";
@@ -3310,7 +3605,6 @@ export const store = createStore("agent0StudioStore", {
         action: "list", per_page: 40,
         favorites: this.favoritesOnly, sort: this.sortOrder, q: this.libraryQuery || "",
       };
-      if (this.folder) payloadBase.folder = this.folder;
       if (this.project) payloadBase.project = this.project;
       let pages = target, first = null;
       const all = [];
@@ -3331,8 +3625,6 @@ export const store = createStore("agent0StudioStore", {
       this.libraryTotal = first.total || 0;
       this.libraryPage = pages;
       this.libraryPages = first.pages || 1;
-      this.folderList = first.folders || this.folderList;
-      if (this.folder && !(this.folder in this.folderList)) this.folder = "";
       if (Array.isArray(first.projects)) this.projects = first.projects;
       if (this.project && !(first.projects || []).some((p) => p.id === this.project)) this.project = "";
       this.trashCount = first.trash_count || 0;
@@ -3368,17 +3660,6 @@ export const store = createStore("agent0StudioStore", {
     }
   },
 
-  async loadFolders() {
-    try {
-      const data = await this._call("library", { action: "folders" });
-      this.folderList = data.folders || {};
-    } catch (err) { this.folderList = {}; }
-  },
-
-  get folderOptions() {
-    return ["", ...Object.keys(this.folderList || {}).filter((n) => n !== "")];
-  },
-
   // ------------------------------------------------------ batch -> project
   async batchProject(projectId) {
     if (projectId === "__new__") {
@@ -3411,48 +3692,14 @@ export const store = createStore("agent0StudioStore", {
     }
   },
 
-  // ------------------------------------------------------ batch -> folder
-  async batchFolder(name) {
-    let folder = String(name || "").trim();
-    if (folder === "__new__") {
-      // Same window.prompt trap as "+ New project…": use the inline editor
-      // and finish the move once the folder has a name.
-      this.openNameEditor("folder", "create");
-      this.pendingBatch = { kind: "folder" };
-      return;
-    }
-    const ids = [...(this.selection || [])];
-    if (!ids.length) { this._notify("info", "Select images first"); return; }
-    if (this.libraryBusy) { this._notify("info", "Another library action is still running"); return; }
-    this.libraryBusy = true;
-    this.busyLabel = `Moving ${ids.length} image(s)`;
-    try {
-      const data = await this._call("library", {
-        action: "batch", verb: "folder", ids, folder: folder || "",
-      });
-      this.selection = [];
-      await this.loadFolders();
-      await this.loadLibrary(1);
-      this._notify("success", folder ? `${data.affected || ids.length} image(s) moved to "${folder}"` : `Moved ${data.affected || ids.length} image(s) to the root folder`);
-    } catch (err) {
-      this._notify("error", err.message);
-    } finally {
-      this.libraryBusy = false;
-      this.busyLabel = "";
-    }
-  },
-
   // ------------------------------------------------------------- variations
   // Same prompt, fresh seeds. Venice has no equivalent: its single-model picker
   // makes you press Generate again and hope for variety.
   async makeVariations(times) {
     const rounds = Math.max(1, Math.min(6, Number(times) || 4));
     if (!this.model) { this._notify("error", "Choose a model first"); return; }
-    if (!this.prompt.trim()) { this._notify("error", "Write a prompt first"); return; }
-    if (this.promptOverLimit) {
-      this._notify("error", `Prompt is ${this.prompt.length} chars; ${this.currentModel ? this.currentModel.name : "this model"} allows ${this.promptLimit}. Shorten it first.`);
-      return;
-    }
+    const block = this.generationBlockReason;
+    if (block) { this._notify("error", block); return; }
     if (this.busy) return;
     this.busy = true;
     this.savePrompt();
@@ -3550,7 +3797,7 @@ export const store = createStore("agent0StudioStore", {
   },
 
   // window.prompt/confirm are silently blocked in this WebUI (measured: prompt
-  // returns null in 3 ms), which made + Project and + Folder look dead. The UI
+  // returns null in 3 ms), which made + Project look dead. The UI
   // now collects the name inline.
   // window.confirm is blocked too (same trap as prompt), so destructive
   // actions confirm inline. First click arms it, the bar runs it.
@@ -3583,19 +3830,18 @@ export const store = createStore("agent0StudioStore", {
 
   openNameEditor(kind, mode) {
     // Always start clean: a pending batch is armed by the caller AFTER this
-    // call, so opening the editor any other way (+ Project / + Folder / a
-    // rename) can never silently move the current selection.
+    // call, so opening the editor any other way (+ Project or a rename) can
+    // never silently move the current selection.
     this.pendingBatch = null;
-    this.nameKind = kind === "folder" ? "folder" : "project";
+    this.nameKind = "project";
     this.nameMode = ["create", "rename", "delete"].includes(mode) ? mode : "create";
+    // "subproject" mode creates a project nested under the selected project.
+    this.nameParent = mode === "subproject" ? (this.project || "") : "";
+    if (mode === "subproject") this.nameMode = "create";
     let value = "";
     if (this.nameMode === "rename") {
-      if (this.nameKind === "project") {
-        const found = (this.projects || []).find((p) => p.id === this.project);
-        value = found ? found.name : "";
-      } else {
-        value = this.folder || "";
-      }
+      const found = (this.projects || []).find((p) => p.id === this.project);
+      value = found ? found.name : "";
     }
     this.nameValue = value;
     window.Alpine.nextTick(() => {
@@ -3608,6 +3854,7 @@ export const store = createStore("agent0StudioStore", {
     this.nameKind = "";
     this.nameMode = "";
     this.nameValue = "";
+    this.nameParent = "";
     this.pendingBatch = null;
   },
 
@@ -3615,52 +3862,53 @@ export const store = createStore("agent0StudioStore", {
     const kind = this.nameKind, mode = this.nameMode;
     const name = String(this.nameValue || "").trim();
     if (!mode) return;
-    if (mode !== "delete" && !name && !(kind === "folder" && mode === "rename")) {
+    if (mode !== "delete" && !name) {
       this._notify("error", "Give it a name");
       return;
     }
-    // Capture the pending batch BEFORE cancelNameEditor(), which clears it.
+    // Capture the pending batch and parent BEFORE cancelNameEditor() clears them.
     const pending = this.pendingBatch;
+    const parent = this.nameParent || "";
     this.cancelNameEditor();
     if (mode === "delete") {
-      if (kind === "project") await this.deleteProject(null, true);
-      else await this.deleteFolder(null, true);
+      await this.deleteProject(null, true);
       return;
     }
-    if (kind === "project") {
-      if (mode === "create") {
-        const made = await this.createProject(name);
-        const pid = (made && made.id)
-          || (((this.projects || []).find(
-            (p) => String(p.name || "").toLowerCase() === name.toLowerCase()) || {}).id);
-        if (pending && pending.kind === "project" && pid) await this.batchProject(pid);
-      } else await this.renameProject(null, name);
+    if (mode === "create") {
+      const made = await this.createProject(name, parent);
+      const pid = (made && made.id)
+        || (((this.projects || []).find(
+          (p) => String(p.name || "").toLowerCase() === name.toLowerCase()) || {}).id);
+      if (pending && pending.kind === "project" && pid) await this.batchProject(pid);
     } else {
-      if (mode === "create") {
-        const made = await this.createFolder(name);
-        if (pending && pending.kind === "folder") {
-          await this.batchFolder(made || name);
-        }
-      } else await this.renameFolder(this.folder, name);
+      await this.renameProject(null, name);
     }
   },
 
-  async createProject(nameArg) {
+  async createProject(nameArg, parentArg) {
     const name = (nameArg !== undefined ? String(nameArg) : (window.prompt("New project name") || "")).trim();
     if (!name) return;
+    const parent = String(parentArg || "");
     try {
-      const data = await this._call("library", { action: "create_project", name });
+      const data = await this._call("library", { action: "create_project", name, parent });
       // Do NOT switch the filter to the new (empty) project: that emptied the
       // gallery while the select still rendered "All projects". Stay on the
       // current filter and just refresh the lists.
-      await this.loadProjects();
       await this.loadLibrary(1);
-      this._notify("success", `Project "${name}" created`);
+      this._notify("success", parent ? `Subproject "${name}" created` : `Project "${name}" created`);
       return data.project || null;
     } catch (err) {
       this._notify("error", err.message);
       return null;
     }
+  },
+
+  // Dropdown label for a project, indented by its depth in the tree.
+  projectLabel(p) {
+    if (!p) return "";
+    const depth = Number(p.depth || 0);
+    const pad = depth > 0 ? "\u00a0\u00a0".repeat(depth) + "\u2514 " : "";
+    return pad + (p.name || p.id) + " (" + (p.count || 0) + ")";
   },
 
   async renameProject(item, nameArg) {
@@ -3681,13 +3929,12 @@ export const store = createStore("agent0StudioStore", {
     const record = item || (this.projects || []).find((p) => p.id === this.project);
     if (!record || !record.id) { this._notify("info", "Pick a project first"); return; }
     const ok = skipConfirm ? true : window.confirm(
-      `Delete the project "${record.name}"?\n\nIts ${record.count || 0} image(s) stay in the library and become unassigned.`,
+      `Delete the project "${record.name}"?\n\nIts ${record.count || 0} image(s) stay in the library and become unassigned. Any subprojects are kept and move up one level.`,
     );
     if (!ok) return;
     try {
       const data = await this._call("library", { action: "delete_project", id: record.id });
       if (this.project === record.id) this.project = "";
-      await this.loadProjects();
       await this.loadLibrary(1);
       this._notify("success", `Project deleted, ${data.moved || 0} image(s) unassigned`);
     } catch (err) {
@@ -3700,7 +3947,6 @@ export const store = createStore("agent0StudioStore", {
     if (!id) return;
     try {
       await this._call("library", { action: "set_project", id, project: projectId || "" });
-      await this.loadProjects();
       await this.reloadLibrary();
       const name = ((this.projects || []).find((p) => p.id === projectId) || {}).name;
       this._notify("success", name ? `Moved to ${name}` : "Removed from the project");
@@ -3712,74 +3958,6 @@ export const store = createStore("agent0StudioStore", {
   async setProjectFilter(id) {
     this.project = id || "";
     await this.loadLibrary(1);
-  },
-
-  async setFolder(name) {
-    // The "All images" option cannot carry an empty value attribute (Alpine
-    // drops falsy bindings), so it uses a sentinel. Map both back to "".
-    let next = name || "";
-    if (next === "__all__" || next === "All images") next = "";
-    this.folder = next;
-    await this.loadLibrary(1);
-  },
-
-  async createFolder(nameArg) {
-    const name = (nameArg !== undefined ? String(nameArg) : (window.prompt("New folder name") || "")).trim();
-    if (!name) return;
-    try {
-      // Persist the folder: they used to be derived from asset metadata, so a
-      // new empty folder vanished on the next refresh.
-      const data = await this._call("library", { action: "create_folder", name });
-      // Same trap as createProject: switching to the brand-new empty folder
-      // blanked the grid. Keep the current filter (usually "All images").
-      this.folderList = data.folders || this.folderList;
-      await this.loadLibrary(1);
-      this._notify("success", `Folder "${name}" created - assign images to it`);
-      return data.folder || name;
-    } catch (err) {
-      this._notify("error", err.message);
-      return null;
-    }
-  },
-
-  async assignToFolder(record, name) {
-    const id = record && record.id;
-    if (!id) return;
-    try {
-      await this._call("library", { action: "set_folder", id, folder: name || "" });
-      await this.loadFolders();
-      await this.reloadLibrary();
-      this._notify("success", name ? `Moved to "${name}"` : "Moved to the root folder");
-    } catch (err) { this._notify("error", err.message); }
-  },
-
-  async renameFolder(oldName, nameArg) {
-    const next = (nameArg !== undefined ? String(nameArg) : (window.prompt(`Rename "${oldName || "root"}" to`, oldName) || "")).trim();
-    if (!next || next === oldName) return;
-    try {
-      const data = await this._call("library", { action: "rename_folder", old: oldName || "", new: next });
-      if (this.folder === oldName) this.folder = next;
-      await this.loadFolders();
-      await this.loadLibrary(1);
-      this._notify("success", `Moved ${data.moved || 0} image(s)`);
-    } catch (err) { this._notify("error", err.message); }
-  },
-
-  async deleteFolder(nameArg, skipConfirm) {
-    const target = (nameArg ? String(nameArg) : (this.folder || "")).trim();
-    if (!target) { this._notify("info", "Pick a folder first"); return; }
-    const count = (this.folderList || {})[target] || 0;
-    const ok = skipConfirm ? true : window.confirm(
-      `Delete the folder "${target}"?\n\nIts ${count} image(s) stay in the library and move to the root folder.`,
-    );
-    if (!ok) return;
-    try {
-      const data = await this._call("library", { action: "delete_folder", name: target });
-      if (this.folder === target) this.folder = "";
-      await this.loadFolders();
-      await this.loadLibrary(1);
-      this._notify("success", `Folder deleted, ${data.moved || 0} image(s) moved to root`);
-    } catch (err) { this._notify("error", err.message); }
   },
 
   // While the grid is filtered to favourites only, unfavouriting an image must
@@ -3886,6 +4064,46 @@ export const store = createStore("agent0StudioStore", {
     this.selection = base;
   },
 
+  // Timeline tab: same modifier rules and marquee as the library grid. Shares
+  // this.selection so batch actions/count stay consistent across both tabs.
+  _timelineIds() { return (this.timelineItems || []).map((i) => i && i.id).filter(Boolean); },
+
+  selectTimelineRangeTo(item, additive) {
+    const ids = this._timelineIds();
+    const idx = ids.indexOf(item && item.id);
+    if (idx < 0) return;
+    let a = this._tlAnchor == null ? idx : ids.indexOf(this._tlAnchor);
+    if (a < 0) a = idx;
+    const lo = Math.min(a, idx), hi = Math.max(a, idx);
+    const base = additive ? [...(this.selection || [])] : [];
+    for (const id of ids.slice(lo, hi + 1)) if (!base.includes(id)) base.push(id);
+    this.selection = base;
+  },
+
+  selectTimelineAll() {
+    const cur = this.selection || [];
+    this.selection = cur.concat(this._timelineIds().filter((id) => !cur.includes(id)));
+  },
+
+  // A click on a timeline row: Ctrl/Cmd toggle, Shift range, plain opens.
+  timelineClick(item, event) {
+    if (this._marqueeTs && (Date.now() - this._marqueeTs) < 300) return;
+    if (!item || !item.id) return;
+    if (event && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      this._tlAnchor = item.id;
+      this.toggleSelect(item);
+      return;
+    }
+    if (event && event.shiftKey) {
+      event.preventDefault();
+      this.selectTimelineRangeTo(item, event.ctrlKey || event.metaKey);
+      return;
+    }
+    this._tlAnchor = item.id;
+    this.openTimelineItem(item);
+  },
+
   // A click on a thumbnail: Ctrl/Cmd = toggle, Shift = range, plain = open.
   thumbClick(item, event) {
     if (this._marqueeTs && (Date.now() - this._marqueeTs) < 300) return;
@@ -3912,7 +4130,7 @@ export const store = createStore("agent0StudioStore", {
     this._marqueeBound = true;
     const self = this;
     let grid = null, mode = "lib", box = null, startX = 0, startY = 0, moved = false, base = [];
-    const SEL = { lib: ".vs-thumb", cmp: ".vs-compare-card", strip: ".vs-batch-item" };
+    const SEL = { lib: ".vs-thumb", cmp: ".vs-compare-card", strip: ".vs-batch-item", timeline: ".vs-timeline-row" };
 
     const onMove = (ev) => {
       if (!grid) return;
@@ -3965,6 +4183,7 @@ export const store = createStore("agent0StudioStore", {
         let m = "lib";
         if (!g) { g = closest(".vs-compare-grid"); m = "cmp"; }
         if (!g) { g = closest(".vs-batch-grid"); m = "strip"; }
+        if (!g) { g = closest(".vs-timeline"); m = "timeline"; }
         if (!g) return;
         // Checkboxes and the small overlay buttons must never start a drag.
         if (closest(".vs-pick, button, input, select, a, label")) return;
@@ -4050,6 +4269,7 @@ export const store = createStore("agent0StudioStore", {
       const data = await this._call("library", { action: "batch", verb, ids, ...(extra || {}) });
       this.selection = [];
       await this.reloadLibrary();
+      if (this.panel === "timeline") await this.loadTimeline();
       if (this.trashOpen) await this.loadTrash();
       const blocked = (data && data.blocked) || [];
       if (blocked.length) {
@@ -4077,6 +4297,27 @@ export const store = createStore("agent0StudioStore", {
     }
   },
 
+  // One delete must reach every surface that can still show the image: the
+  // library grid, the timeline, the trash count and the strip / compare strip
+  // under the canvas, plus any selection holding it. Without this the timeline
+  // kept the deleted event and the strip kept a card for a trashed image until
+  // the tab was reopened or the grid was reloaded by hand.
+  async _afterAssetTrash(ids) {
+    const gone = new Set((ids || []).filter(Boolean));
+    if (gone.size) {
+      this.selection = (this.selection || []).filter((id) => !gone.has(id));
+      this.lastBatch = (this.lastBatch || []).filter((b) => !(b && gone.has(b.id)));
+      this.compareBatch = (this.compareBatch || []).filter((i) => !(i && gone.has(i.id)));
+      this.compareSelected = (this.compareSelected || []).filter((id) => !gone.has(id));
+      if (this.compareOpen && (this.compareBatch || []).length < 2 && !this.compareReference) this.closeCompare();
+    }
+    await this.reloadLibrary();
+    // Refresh the timeline whenever it is on screen or already loaded: the
+    // canvas trash used to leave the deleted event sitting in the list.
+    if (this.panel === "timeline" || (this.timelineItems || []).length) await this.loadTimeline();
+    if (this.trashOpen) await this.loadTrash();
+  },
+
   // ------------------------------------------------------- duplicate cleanup
   async trashDuplicates(confirmed) {
     if (this.libraryBusy) { this._notify("info", "Another library action is still running"); return; }
@@ -4091,7 +4332,7 @@ export const store = createStore("agent0StudioStore", {
     this.busyLabel = "Cleaning duplicates";
     try {
       const data = await this._call("library", { action: "trash_duplicates" });
-      await this.reloadLibrary();
+      await this._afterAssetTrash([]);
       this._notify("success", `${data.trashed || 0} duplicate(s) moved to the trash`);
     } catch (err) {
       this._notify("error", err.message);
@@ -4115,6 +4356,7 @@ export const store = createStore("agent0StudioStore", {
       await this._call("library", { action: "restore", id: item.id });
       await this.loadTrash();
       await this.reloadLibrary();
+      if (this.panel === "timeline" || (this.timelineItems || []).length) await this.loadTimeline();
       this._notify("success", "Image restored");
     } catch (err) {
       this._notify("error", err.message);
@@ -4134,6 +4376,7 @@ export const store = createStore("agent0StudioStore", {
     try {
       await this._call("library", { action: "purge", id: item.id });
       await this.loadTrash();
+      if (this.panel === "timeline" || (this.timelineItems || []).length) await this.loadTimeline();
       this._notify("success", "Deleted forever");
     } catch (err) {
       this._notify("error", err.message);
@@ -4225,27 +4468,48 @@ export const store = createStore("agent0StudioStore", {
   async openPanel(name) {
     this.panel = name;
     if (name === "timeline") await this.loadTimeline();
-    if (name === "media") { await this.loadFolders(); await this.reloadLibrary(); }
+    if (name === "media") { await this.reloadLibrary(); }
   },
 
   async openTimelineItem(item) {
-    if (item && item.id) await this.openAsset({ id: item.id });
+    // Stay on the Timeline tab after loading the canvas image. Pass the row
+    // itself so the canvas has prompt/model/dimensions before asset_info lands.
+    if (item && item.id) await this.openAsset(item, { keepPanel: true });
   },
 
-  async openAsset(record) {
+  // One asset_info per id per session: re-clicking an image must not pay for
+  // another metadata round trip. delete/favourite paths refresh via force.
+  _assetInfoCache: null,
+  async _assetInfo(id, force) {
+    const key = String(id || "");
+    if (!key) return null;
+    if (!this._assetInfoCache) this._assetInfoCache = {};
+    if (!force && this._assetInfoCache[key]) return this._assetInfoCache[key];
+    const info = await this._call("asset_info", { id: key });
+    if (info && info.ok !== false) this._assetInfoCache[key] = info;
+    return info;
+  },
+
+  async openAsset(record, opts) {
     const id = record && record.id;
     if (!id) return;
+    // Paint the canvas at once from the cacheable media URL, exactly like a
+    // media-tab click. asset_info then only enriches the metadata (prompt,
+    // chips, model) and the compare strip in the background; the image never
+    // waits on a metadata round trip.
+    const url = `${MEDIA}?id=${encodeURIComponent(id)}`;
+    this.setImage(url, record || { id });
+    this.adjustBase = url;
+    this.resetAdjust();
+    if (!(opts && opts.keepPanel)) this.panel = "media";
     try {
-      const info = await this._call("asset_info", { id });
-      const url = (info && info.url) || `${MEDIA}?id=${id}`;
-      const asset = info ? info.asset : record;
-      this.setImage(url, asset);
-      this.adjustBase = url;
-      this.resetAdjust();
-      this.panel = "media";
-      await this.syncBatchForAsset(asset || record);
+      const info = await this._assetInfo(id);
+      if (this.imageAssetId !== id) return;   // a newer click won
+      const asset = (info && info.asset) || record || { id };
+      this.currentAsset = asset;
+      await this.syncBatchForAsset(asset);
     } catch (err) {
-      this._notify("error", err.message);
+      if (this.imageAssetId === id) this._notify("error", err.message);
     }
   },
 
@@ -4270,6 +4534,7 @@ export const store = createStore("agent0StudioStore", {
     const own = {
       id,
       url: this.imageUrl || `${MEDIA}?id=${id}`,
+      thumb_url: `${MEDIA}?id=${id}&kind=thumb`,
       label: rec.label || rec.model || id,
       model: rec.model || "",
       prompt: prompt,
@@ -4321,12 +4586,45 @@ export const store = createStore("agent0StudioStore", {
     this.libraryBusy = true;
     try {
       await this._call("library", { action: "delete", id: record.id });
-      await this.reloadLibrary();
-      if (this.statusOpen) await this.loadTrash();
       if (this.imageAssetId === record.id) { this.image = null; this.imageAssetId = null; }
+      if (this.infoAsset && this.infoAsset.id === record.id) this.closeInfo();
+      await this._afterAssetTrash([record.id]);
       this._notify("success", "Image deleted");
-    } catch (err) { this._notify("error", err.message); }
-    finally { this.libraryBusy = false; }
+      return true;
+    } catch (err) {
+      this._notify("error", err.message || "Could not delete this image");
+      return false;
+    } finally { this.libraryBusy = false; }
+  },
+
+  // Actions on the image shown in the details panel: favourite, download and
+  // move-to-trash with an in-panel confirm (the library confirm bar sits
+  // behind this overlay and cannot be clicked).
+  get infoFavorite() { return !!(this.infoAsset && this.infoAsset.favorite); },
+  toggleInfoFavorite() {
+    const a = this.infoAsset;
+    if (a) return this.toggleFavorite(a);
+  },
+  downloadInfoAsset() {
+    const a = this.infoAsset;
+    if (a && a.id) this.exportAssetPreset(a, "web");
+  },
+  askInfoTrash() {
+    const a = this.infoAsset;
+    if (!a) return;
+    if (Number(a.child_count || 0) > 0) {
+      this._notify("error",
+        "This image is the reference for other images. Delete its children first - a child cannot outlive its reference image.");
+      return;
+    }
+    this.infoConfirmTrash = true;
+  },
+  cancelInfoTrash() { this.infoConfirmTrash = false; },
+  async confirmInfoTrash() {
+    const a = this.infoAsset;
+    this.infoConfirmTrash = false;
+    if (!a) return;
+    await this.deleteAsset(a, true);
   },
 
   // ------------------------------------------------------------- image details
@@ -4337,8 +4635,12 @@ export const store = createStore("agent0StudioStore", {
     this.infoLineage = null;
     try {
       const info = await this._call("asset_info", { id });
-      if (info && info.asset) asset = { ...info.asset, url: info.url, thumb_url: info.thumb_url };
-      if (info && info.lineage) this.infoLineage = info.lineage;
+      if (info && info.asset) asset = { ...info.asset, url: info.url, thumb_url: info.thumb_url, same_run_count: info.same_run_count };
+      else if (info && info.same_run_count !== undefined) asset.same_run_count = info.same_run_count;
+      if (info && info.lineage) {
+        this.infoLineage = info.lineage;
+        asset.child_count = info.lineage.child_count || 0;
+      }
     } catch (err) { /* show what we have */ }
     asset.prompt = asset.prompt || "";
     this.infoAsset = asset;
@@ -4371,7 +4673,17 @@ export const store = createStore("agent0StudioStore", {
     return (lin && lin.child_count) || 0;
   },
 
-  closeInfo() { this.infoAsset = null; this.infoLineage = null; },
+  // Show the "Compare same prompt" button only when another image shares
+  // this run. same_run_count comes from the asset_info endpoint and counts
+  // every live image of the run, itself included.
+  get infoCanCompare() {
+    const a = this.infoAsset;
+    if (!a) return false;
+    if (!String(a.prompt || "").trim() && !String(a.batch || "").trim()) return false;
+    return Number(a.same_run_count || 0) >= 2;
+  },
+
+  closeInfo() { this.infoAsset = null; this.infoLineage = null; this.infoConfirmTrash = false; },
 
   infoRows() {
     const a = this.infoAsset;
@@ -4387,7 +4699,6 @@ export const store = createStore("agent0StudioStore", {
     add("Format", (a.mime || "").replace("image/", "").toUpperCase());
     add("File size", a.bytes ? `${Math.round(a.bytes / 1024)} KB` : null);
     add("Operation", a.op || a.kind);
-    add("Folder", a.folder || "root");
     add("Source", a.source);
     add("Created", a.created ? new Date(a.created * 1000).toLocaleString() : null);
     add("ID", a.id);
@@ -4958,6 +5269,7 @@ export const store = createStore("agent0StudioStore", {
 
   modelMatches(m) {
     if (!m) return false;
+    if (this.refsLockModels && !this.refModelsFor(m.id)) return false;
     const query = (this.modelQuery || "").trim().toLowerCase();
     if (query) {
       const hay = `${m.name || ""} ${m.id || ""} ${this._modelRefs(m) ? "refs reference" : ""} ${m.is_edit ? "edit editing editor" : ""}`.toLowerCase();
@@ -5001,7 +5313,7 @@ export const store = createStore("agent0StudioStore", {
   // Raw filter result: what the search/filter is asking to see, and what the
   // "+ Add another model" list offers. Counted by the visible counter.
   get filteredModelOptions() {
-    return (this.models || [])
+    return (this.modelPool || [])
       .filter((m) => this.modelMatches(m))
       .slice()
       .sort((a, b) => this._modelCompare(a, b));
@@ -5017,10 +5329,12 @@ export const store = createStore("agent0StudioStore", {
     const shown = this.filteredModelOptions;
     const current = this.currentModel;
     if (!current || shown.some((m) => m.id === current.id)) return shown;
+    if (this.refsLockModels && !this.refModelsFor(current.id)) return shown;
     return [current, ...shown];
   },
 
   get modelVisibleCount() { return (this.filteredModelOptions || []).length; },
+  get modelPoolCount() { return (this.modelPool || []).length; },
 
   // A filter that hides the model in use is legitimate (the user asked to see
   // only refs models) but the closed dropdown would then look empty. Say so.

@@ -9,6 +9,8 @@ once, and becomes instant on repeat views through a long-lived private cache
 because asset ids are unique per stored image.
 """
 
+import re
+
 from helpers.api import ApiHandler, Request, Response
 
 from usr.plugins.agent0studio.helpers import studio
@@ -72,6 +74,10 @@ class Media(ApiHandler):
 
         if not asset_id:
             return Response("Missing id", status=400, mimetype="text/plain")
+        # Asset ids are server-generated hex tokens; reject anything that could
+        # escape the data directory through the thumbnail path join.
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", asset_id):
+            return Response("Bad id", status=400, mimetype="text/plain")
 
         # Thumbnails come from the small cached base64 sidecar.
         if kind == "thumb":

@@ -300,7 +300,6 @@ def generate_images(client, prompt: str, model: str,
     # arrive at once. Send fewer per call as the tier grows.
     tier = str(resolution or "").strip().upper()
     batch_cap = 1 if tier in ("4K", "1.5K") else (2 if tier == "2K" else 4)
-    errors: list[str] = []
     while remaining > 0:
         batch = min(batch_cap, remaining)
         payload = {

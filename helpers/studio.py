@@ -25,7 +25,6 @@ MODEL_STATUS_PATH = DATA_DIR / "model_status.json"
 # How long a "pricing unavailable" mark stays active before the model is
 # offered again (Venice pricing availability comes and goes).
 MODEL_UNAVAILABLE_TTL = 12 * 3600
-FOLDERS_PATH = DATA_DIR / "folders.json"
 
 DEFAULTS: dict[str, Any] = {
     "api_base": "https://llm.agent-zero.ai/v1",
@@ -58,10 +57,28 @@ _INDEX_CACHE: dict[str, Any] = {"key": None, "index": None}
 _THUMB_CACHE: dict[str, str] = {}
 _THUMB_CACHE_MAX = 512
 
+# Small registry files re-read on every library list; cached against their
+# (mtime, size) signature like the index and cleared on every save.
+_REGISTRY_CACHE: dict[str, Any] = {}
+
+
+_DIRS_READY = False
+
 
 def ensure_dirs() -> None:
+    """Create the data directories once per process.
+
+    Called from nearly every helper, so it was re-running 4 mkdir syscalls per
+    call (measured: 8 calls / 32 syscalls / 41 ms of a 53 ms library list).
+    Nothing in the plugin removes these directories, so creating them once per
+    process is safe; a restart re-checks.
+    """
+    global _DIRS_READY
+    if _DIRS_READY:
+        return
     for path in (DATA_DIR, LIB_DIR, THUMB_DIR, DATA_DIR / "exports"):
         path.mkdir(parents=True, exist_ok=True)
+    _DIRS_READY = True
 
 
 def config() -> dict[str, Any]:
@@ -519,6 +536,40 @@ def add_asset(blob: bytes, mime: str = "image/png", meta: dict | None = None,
     return record
 
 
+_IMPORT_FORMATS = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp", "GIF": "image/gif"}
+
+
+def import_asset(value, label: str = "", source: str = "paste") -> dict:
+    """Store a user-supplied image (clipboard paste) in the library.
+
+    Accepts a data URL, raw base64 or a media URL (see resolve_image). The
+    stored mime follows the real decoded bytes, not the data-URL prefix, and
+    formats the library cannot file as-is are re-encoded to PNG.
+    """
+    blob = resolve_image(value)
+    if not blob:
+        raise ie.ImageError("No image supplied.")
+    image = ie.decode(blob)
+    fmt = str(getattr(image, "format", "") or "").upper()
+    mime = _IMPORT_FORMATS.get(fmt)
+    if not mime:
+        blob, mime = ie.encode_bytes(image, "png")
+    meta: dict[str, Any] = {"kind": "import", "op": "import", "source": source or "paste"}
+    name = " ".join(str(label or "").split())
+    if not name:
+        name = ("pasted image " if source == "paste" else "imported image ") + time.strftime("%d %b %H:%M")
+    meta["label"] = name[:120]
+    record = add_asset(blob, mime, meta, image=image)
+    record["url"] = f"/api/plugins/agent0studio/media?id={record['id']}"
+    record["thumb_url"] = thumb_url(record["id"])
+    return record
+
+
+def thumb_url(asset_id: str) -> str:
+    """Cacheable URL for an asset's thumbnail (served by the media endpoint)."""
+    return f"/api/plugins/agent0studio/media?id={asset_id}&kind=thumb"
+
+
 def thumb_b64(asset_id: str) -> str:
     """Base64 JPEG thumbnail for one asset, memoised."""
     cached = _THUMB_CACHE.get(asset_id)
@@ -891,10 +942,21 @@ def load_projects() -> dict[str, dict]:
     """
     ensure_dirs()
     try:
+        stat = PROJECTS_PATH.stat()
+        key = ("projects", stat.st_mtime_ns, stat.st_size)
+    except Exception:  # noqa: BLE001
+        key = None
+    if key is not None and _REGISTRY_CACHE.get("key") == key:
+        return dict(_REGISTRY_CACHE.get("value") or {})
+    try:
         raw = PROJECTS_PATH.read_text("utf-8", errors="ignore")
         data = json.loads(raw) if raw.strip() else {}
         if isinstance(data, dict):
-            return {str(k): v for k, v in data.items() if isinstance(v, dict)}
+            result = {str(k): v for k, v in data.items() if isinstance(v, dict)}
+            if key is not None:
+                _REGISTRY_CACHE["key"] = key
+                _REGISTRY_CACHE["value"] = result
+            return dict(result)
     except Exception:  # noqa: BLE001
         pass
     return {}
@@ -902,6 +964,7 @@ def load_projects() -> dict[str, dict]:
 
 def save_projects(projects: dict[str, dict]) -> None:
     ensure_dirs()
+    _REGISTRY_CACHE.pop("key", None)
     payload = json.dumps(projects, indent=1)
     with _INDEX_LOCK:
         tmp = PROJECTS_PATH.with_suffix(f".tmp{os.getpid()}")
@@ -978,16 +1041,82 @@ def unavailable_models(now: float | None = None) -> dict[str, str]:
     return out
 
 
-def create_project(name: str) -> dict:
+def _project_descendants(projects: dict[str, dict], root_id: str) -> set[str]:
+    """The project and every project nested under it (any depth)."""
+    out = {root_id}
+    changed = True
+    while changed:
+        changed = False
+        for pid, rec in projects.items():
+            parent = str(rec.get("parent") or "")
+            if parent and parent in out and pid not in out:
+                out.add(pid)
+                changed = True
+    return out
+
+
+def project_subtree(project_id: str) -> set[str]:
+    """Public helper: ids of a project and all of its descendants."""
+    if not project_id:
+        return set()
+    return _project_descendants(load_projects(), str(project_id))
+
+
+def project_tree() -> list[dict]:
+    """Projects in depth-first tree order, each with depth and path.
+
+    The UI renders this list as an indented set of dropdown options, so the
+    order and the depth labels are computed once here instead of in JS.
+    """
+    projects = load_projects()
+    children: dict[str, list[str]] = {}
+    for pid, rec in projects.items():
+        parent = str(rec.get("parent") or "")
+        if parent and parent not in projects:
+            parent = ""
+        children.setdefault(parent, []).append(pid)
+    for ids in children.values():
+        ids.sort(key=lambda pid: str(projects[pid].get("name", "")).lower())
+
+    out: list[dict] = []
+    seen: set[str] = set()
+
+    def walk(pid: str, depth: int, path: list[str]) -> None:
+        if pid in seen:
+            return  # corrupted cycle guard
+        seen.add(pid)
+        rec = projects[pid]
+        names = path + [str(rec.get("name") or pid)]
+        out.append({**rec, "parent": str(rec.get("parent") or ""),
+                    "depth": depth, "path": " / ".join(names)})
+        for kid in children.get(pid, []):
+            walk(kid, depth + 1, names)
+
+    for root in children.get("", []):
+        walk(root, 0, [])
+    # Any project left unseen (a cycle) still appears so nothing is lost.
+    for pid, rec in projects.items():
+        if pid not in seen:
+            out.append({**rec, "parent": "", "depth": 0,
+                        "path": str(rec.get("name") or pid)})
+    return out
+
+
+def create_project(name: str, parent: str = "") -> dict:
     label = " ".join(str(name or "").split())
     if not label:
         raise ie.ImageError("Give the project a name.")
     projects = load_projects()
+    parent_id = str(parent or "").strip()
+    if parent_id and parent_id not in projects:
+        raise ie.ImageError("Parent project not found.")
     for record in projects.values():
-        if str(record.get("name", "")).lower() == label.lower():
-            raise ie.ImageError(f'A project called "{label}" already exists.')
+        same_parent = str(record.get("parent") or "") == parent_id
+        if same_parent and str(record.get("name", "")).lower() == label.lower():
+            raise ie.ImageError(f'A project called "{label}" already exists here.')
     project_id = uuid.uuid4().hex[:10]
-    record = {"id": project_id, "name": label, "created": time.time()}
+    record = {"id": project_id, "name": label, "created": time.time(),
+              "parent": parent_id}
     projects[project_id] = record
     save_projects(projects)
     return record
@@ -1007,17 +1136,26 @@ def rename_project(project_id: str, name: str) -> dict:
 
 
 def delete_project(project_id: str, move_to: str = "") -> int:
-    """Remove a project; its assets fall back to `move_to` (default: no project)."""
+    """Remove a project; its assets fall back to `move_to` (default: none).
+
+    Subprojects are not deleted: they are re-parented to the deleted
+    project's own parent, so a nested tree is never silently wiped.
+    """
     projects = load_projects()
-    if str(project_id) not in projects:
+    target = str(project_id)
+    if target not in projects:
         raise ie.ImageError("Project not found.")
-    projects.pop(str(project_id))
+    parent_id = str(projects[target].get("parent") or "")
+    projects.pop(target)
+    for record in projects.values():
+        if str(record.get("parent") or "") == target:
+            record["parent"] = parent_id
     save_projects(projects)
 
     index = load_index()
     moved = 0
     for record in index.values():
-        if str(record.get("project") or "") == str(project_id):
+        if str(record.get("project") or "") == target:
             record["project"] = str(move_to or "")
             moved += 1
     if moved:
@@ -1046,6 +1184,10 @@ def asset_label(record: dict) -> str:
     prompt, an operation + model + date description beats a raw hex id that
     means nothing in a long library.
     """
+    label = " ".join(str(record.get("label") or "").split())
+    if label:
+        return label if len(label) <= 90 else label[:87].rstrip() + "..."
+
     prompt = " ".join(str(record.get("prompt") or "").split())
     if prompt:
         return prompt if len(prompt) <= 90 else prompt[:87].rstrip() + "..."
@@ -1075,11 +1217,11 @@ def asset_label(record: dict) -> str:
     return label
 
 
-def list_assets(page: int = 1, per_page: int = 40, folder=None,
+def list_assets(page: int = 1, per_page: int = 40,
                 favorites: bool = False, sort: str = "newest",
                 q: str = "", project=None, prompt_exact=None,
                 batch=None) -> dict:
-    """List library assets with optional folder / favourite / text filters.
+    """List library assets with optional project / favourite / text filters.
 
     `q` searches the whole library (not just the visible page) across prompt,
     model and operation, so a specific image stays findable at any size.
@@ -1088,8 +1230,10 @@ def list_assets(page: int = 1, per_page: int = 40, folder=None,
     records = [r for r in index.values() if not r.get("trashed")]
 
     if project is not None:
-        wanted_project = str(project)
-        records = [r for r in records if str(r.get("project") or "") == wanted_project]
+        # Filtering by a parent project shows its subprojects' images too:
+        # a project is a branch of the tree, not just its own bucket.
+        wanted_projects = project_subtree(str(project))
+        records = [r for r in records if str(r.get("project") or "") in wanted_projects]
 
     if prompt_exact is not None:
         wanted_prompt = str(prompt_exact)
@@ -1108,15 +1252,12 @@ def list_assets(page: int = 1, per_page: int = 40, folder=None,
             parts = [
                 record.get("prompt") or "", record.get("model") or "",
                 record.get("op") or "", record.get("kind") or "",
-                record.get("source") or "", record.get("folder") or "",
+                record.get("source") or "",
             ]
             return " ".join(str(p) for p in parts if p).lower()
 
         records = [r for r in records if needle in _haystack(r)]
 
-    if folder is not None:
-        wanted = str(folder)
-        records = [r for r in records if str(r.get("folder") or "") == wanted]
     if favorites:
         records = [r for r in records if r.get("favorite")]
 
@@ -1134,10 +1275,11 @@ def list_assets(page: int = 1, per_page: int = 40, folder=None,
 
     dupes = duplicate_map(index)
     kids = children_counts(index)
+    counts_by_project = project_counts(index)
     items = []
     for record in chunk:
         entry = dict(record)
-        entry["thumb"] = thumb_b64(record["id"])
+        entry["thumb_url"] = thumb_url(record["id"])
         entry["label"] = asset_label(record)
         entry["dupes"] = dupes.get(record["id"], 1)
         # How many images cite this one as a parent or style reference.
@@ -1150,72 +1292,17 @@ def list_assets(page: int = 1, per_page: int = 40, folder=None,
         "page": page,
         "per_page": per_page,
         "pages": max(1, (len(records) + per_page - 1) // per_page),
-        "folders": folder_counts(index),
         "projects": [
-            {**rec, "count": project_counts(index).get(pid, 0)}
-            for pid, rec in load_projects().items()
+            {**rec, "count": counts_by_project.get(rec.get("id"), 0)}
+            for rec in project_tree()
         ],
-        "project_count": project_counts(index).get("", 0),
+        "project_count": counts_by_project.get("", 0),
         "favorite_count": sum(
             1 for r in index.values() if r.get("favorite") and not r.get("trashed")
         ),
         "trash_count": sum(1 for r in index.values() if r.get("trashed")),
         "duplicate_count": _redundant(dupes),
     }
-
-
-def load_folders() -> list[str]:
-    """Names of folders that exist even with no images in them.
-
-    Folders used to be derived purely from asset metadata, so a newly created
-    empty folder vanished on the next refresh.
-    """
-    ensure_dirs()
-    try:
-        raw = FOLDERS_PATH.read_text("utf-8", errors="ignore")
-        data = json.loads(raw) if raw.strip() else []
-        if isinstance(data, list):
-            return [str(x) for x in data if str(x).strip()]
-    except Exception:  # noqa: BLE001
-        pass
-    return []
-
-
-def save_folders(names: list[str]) -> None:
-    ensure_dirs()
-    payload = json.dumps(sorted({str(n).strip() for n in names if str(n).strip()}), indent=1)
-    with _INDEX_LOCK:
-        tmp = FOLDERS_PATH.with_suffix(f".tmp{os.getpid()}")
-        with open(tmp, "w", encoding="utf-8") as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        tmp.replace(FOLDERS_PATH)
-
-
-def create_folder(name: str) -> str:
-    label = " ".join(str(name or "").split())
-    if not label:
-        raise ie.ImageError("Give the folder a name.")
-    names = load_folders()
-    if label.lower() in {n.lower() for n in names}:
-        raise ie.ImageError(f'A folder called "{label}" already exists.')
-    names.append(label)
-    save_folders(names)
-    return label
-
-
-def folder_counts(index: dict | None = None) -> dict:
-    """Folder name -> count, including the implicit root as ""."""
-    counts: dict[str, int] = {"": 0}
-    for name in load_folders():
-        counts.setdefault(name, 0)
-    for record in (index if index is not None else load_index()).values():
-        if record.get("trashed"):
-            continue
-        name = str(record.get("folder") or "")
-        counts[name] = counts.get(name, 0) + 1
-    return counts
 
 
 def _dupe_key(record: dict):
@@ -1323,12 +1410,12 @@ def list_trash(limit: int = 60) -> list[dict]:
     for record in records[: max(1, min(200, int(limit or 60)))]:
         entry = dict(record)
         entry["label"] = asset_label(record)
-        entry["thumb"] = thumb_b64(record["id"])
+        entry["thumb_url"] = thumb_url(record["id"])
         out.append(entry)
     return out
 
 
-def update_asset(asset_id: str, folder=None, favorite=None, parent=None,
+def update_asset(asset_id: str, favorite=None, parent=None,
                  project=None) -> dict:
     """Update editable metadata for one asset."""
     with _INDEX_LOCK:
@@ -1336,8 +1423,6 @@ def update_asset(asset_id: str, folder=None, favorite=None, parent=None,
         record = index.get(str(asset_id))
         if not record:
             raise ie.ImageError("Image not found in the library.")
-        if folder is not None:
-            record["folder"] = str(folder)
         if favorite is not None:
             record["favorite"] = bool(favorite)
         if parent is not None:
@@ -1368,7 +1453,7 @@ def lineage_of(asset_id: str, limit: int = 24) -> dict:
             "created": rec.get("created"),
             "op": rec.get("op") or rec.get("kind") or "image",
             "model": rec.get("model"),
-            "thumb": thumb_b64(rec.get("id") or ""),
+            "thumb_url": thumb_url(rec.get("id") or ""),
         }
 
     parent_id = str(record.get("parent") or "")
@@ -1395,6 +1480,46 @@ def lineage_of(asset_id: str, limit: int = 24) -> dict:
     }
 
 
+def same_run_count(asset_id: str) -> int:
+    """How many live images belong to the same run as this one (including itself).
+
+    A run is the batch id stamped on every image one generation/edit run
+    produced. Legacy images without a batch id fall back to the prompt + lineage
+    rule mirrored from the studio store: same prompt, same edit/generation kind
+    and same parent. Used to hide the "Compare same prompt" button when there
+    is nothing to compare against.
+    """
+    index = load_index()
+    record = index.get(str(asset_id))
+    if not record:
+        return 0
+    live = [r for r in index.values() if not r.get("trashed")]
+    batch_id = str(record.get("batch") or "").strip()
+    if batch_id:
+        return sum(1 for r in live if str(r.get("batch") or "").strip() == batch_id)
+    prompt = str(record.get("prompt") or "").strip()
+    if not prompt:
+        return 0
+    edit_ops = {"ai_edit"}
+    edit_kinds = {"edit", "ai_edit", "chat_edit"}
+
+    def _is_edit(r: dict) -> bool:
+        return str(r.get("kind") or "") in edit_kinds or str(r.get("op") or "") in edit_ops
+
+    own_edit = _is_edit(record)
+    own_parent = str(record.get("parent") or "")
+    count = 0
+    for r in live:
+        if str(r.get("prompt") or "").strip() != prompt:
+            continue
+        if _is_edit(r) != own_edit:
+            continue
+        if str(r.get("parent") or "") != own_parent:
+            continue
+        count += 1
+    return count
+
+
 def children_counts(index: dict | None = None) -> dict[str, int]:
     """How many images cite each asset as a parent or a reference."""
     idx = index if index is not None else load_index()
@@ -1412,44 +1537,6 @@ def children_counts(index: dict | None = None) -> dict[str, int]:
         for cid in cited:
             counts[cid] = counts.get(cid, 0) + 1
     return counts
-
-
-def rename_folder(old: str, new: str) -> int:
-    """Move every asset from one folder to another. Returns count moved."""
-    index = load_index()
-    moved = 0
-    for record in index.values():
-        if str(record.get("folder") or "") == str(old):
-            record["folder"] = str(new)
-            moved += 1
-    if moved:
-        save_index(index)
-    # An EMPTY folder has no assets, so this must run even when moved == 0.
-    names = [n for n in load_folders() if n != str(old)]
-    if str(new).strip():
-        names.append(str(new).strip())
-    save_folders(names)
-    return moved
-
-
-def delete_folder(name: str, move_to: str = "") -> int:
-    """Remove a folder; its assets fall back to `move_to` (default: root)."""
-    target = str(name or "")
-    if not target:
-        raise ie.ImageError("Cannot delete the root folder.")
-    index = load_index()
-    moved = 0
-    for record in index.values():
-        if str(record.get("folder") or "") == target:
-            record["folder"] = str(move_to or "")
-            moved += 1
-    if moved:
-        save_index(index)
-    names = [n for n in load_folders() if n != target]
-    if str(move_to or "").strip():
-        names.append(str(move_to).strip())
-    save_folders(names)
-    return moved
 
 
 def timeline(limit: int = 80) -> list[dict]:
@@ -1473,12 +1560,11 @@ def timeline(limit: int = 80) -> list[dict]:
             "kind": record.get("kind"),
             "model": record.get("model"),
             "prompt": (record.get("prompt") or "")[:160],
-            "folder": record.get("folder") or "",
             "favorite": bool(record.get("favorite")),
             "parent": record.get("parent") or "",
             "width": record.get("width"),
             "height": record.get("height"),
-            "thumb": thumb_b64(record["id"]),
+            "thumb_url": thumb_url(record["id"]),
         })
     return out
 

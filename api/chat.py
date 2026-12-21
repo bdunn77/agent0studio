@@ -11,7 +11,6 @@ returned with the reply. The chat therefore hands back a picture, not advice.
 
 import asyncio
 from difflib import SequenceMatcher
-import base64
 import io
 import re
 import uuid

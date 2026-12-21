@@ -13,7 +13,6 @@ class Library(ApiHandler):
                 return {"ok": True, **studio.list_assets(
                     page=input.get("page") or 1,
                     per_page=input.get("per_page") or 40,
-                    folder=input.get("folder"),
                     favorites=bool(input.get("favorites")),
                     sort=str(input.get("sort") or "newest"),
                     q=str(input.get("q") or ""),
@@ -21,24 +20,8 @@ class Library(ApiHandler):
                     prompt_exact=input.get("prompt_exact"),
                     batch=input.get("batch"),
                 )}
-            if action == "create_folder":
-                return {"ok": True, "folder": studio.create_folder(str(input.get("name") or "")),
-                        "folders": studio.folder_counts()}
             if action == "timeline":
                 return {"ok": True, "items": studio.timeline(input.get("limit") or 80)}
-            if action == "folders":
-                return {"ok": True, "folders": studio.folder_counts()}
-            if action == "set_folder":
-                return {"ok": True, "asset": studio.update_asset(
-                    str(input.get("id") or ""), folder=str(input.get("folder") or ""))}
-            if action == "rename_folder":
-                moved = studio.rename_folder(str(input.get("old") or ""),
-                                             str(input.get("new") or ""))
-                return {"ok": True, "moved": moved, "folders": studio.folder_counts()}
-            if action == "delete_folder":
-                moved = studio.delete_folder(str(input.get("name") or ""),
-                                             str(input.get("move_to") or ""))
-                return {"ok": True, "moved": moved, "folders": studio.folder_counts()}
             if action == "favorite":
                 return {"ok": True, "asset": studio.update_asset(
                     str(input.get("id") or ""), favorite=bool(input.get("value", True)))}
@@ -57,6 +40,15 @@ class Library(ApiHandler):
                     return {"ok": False, "error": reason, "blocked": True}
                 moved = studio.delete_asset(asset_id)
                 return {"ok": True, "trashed": moved, "trash_count": len(studio.list_trash(200))}
+            if action == "import":
+                # Clipboard paste / dropped file: store the user's own image in
+                # the library so it can be used as a reference or edited later.
+                record = studio.import_asset(
+                    input.get("data") or input.get("image") or "",
+                    str(input.get("label") or ""),
+                    str(input.get("source") or "paste"),
+                )
+                return {"ok": True, "asset": record, "url": record.get("url")}
             if action == "health":
                 return {"ok": True, **studio.health()}
             if action == "repair":
@@ -75,7 +67,8 @@ class Library(ApiHandler):
             if action == "empty_trash":
                 return {"ok": True, "purged": studio.empty_trash()}
             if action == "create_project":
-                return {"ok": True, "project": studio.create_project(str(input.get("name") or ""))}
+                return {"ok": True, "project": studio.create_project(
+                    str(input.get("name") or ""), str(input.get("parent") or ""))}
             if action == "rename_project":
                 return {"ok": True, "project": studio.rename_project(
                     str(input.get("id") or ""), str(input.get("name") or ""))}
@@ -84,9 +77,10 @@ class Library(ApiHandler):
                                               str(input.get("move_to") or ""))
                 return {"ok": True, "moved": moved}
             if action == "projects":
+                counts = studio.project_counts()
                 return {"ok": True, "projects": [
-                    {**rec, "count": studio.project_counts().get(pid, 0)}
-                    for pid, rec in studio.load_projects().items()
+                    {**rec, "count": counts.get(rec.get("id"), 0)}
+                    for rec in studio.project_tree()
                 ]}
             if action == "set_project":
                 return {"ok": True, "asset": studio.update_asset(
@@ -101,11 +95,10 @@ class Library(ApiHandler):
                 moved = studio.trash_duplicates()
                 return {"ok": True, "trashed": moved, "trash_count": len(studio.list_trash(500))}
             if action == "batch":
-                # Apply one action to many ids: trash / restore / favorite / folder.
+                # Apply one action to many ids: trash / restore / favorite / project.
                 ids = [str(x) for x in (input.get("ids") or []) if str(x).strip()]
                 requested_total = len(ids)
                 verb = str(input.get("verb") or "").strip()
-                folder = str(input.get("folder") or "")
                 favorite = bool(input.get("value", True))
                 done = 0
                 blocked: list[str] = []
@@ -140,9 +133,6 @@ class Library(ApiHandler):
                             done += 1 if studio.restore_asset(asset_id) else 0
                         elif verb == "favorite":
                             studio.update_asset(asset_id, favorite=favorite)
-                            done += 1
-                        elif verb == "folder":
-                            studio.update_asset(asset_id, folder=folder)
                             done += 1
                         elif verb == "project":
                             studio.update_asset(asset_id, project=str(input.get("project") or ""))
