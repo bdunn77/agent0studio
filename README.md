@@ -186,6 +186,10 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 
 ## Changelog
 
+### 1.43.0 — settings screen
+
+- Added `webui/config.html`, so Agent Zero now shows a settings panel for Agent0 Studio under Settings → Agent: API base, default image model, default chat model, request timeout, library limit, max style references and catalogue refresh interval. Empty fields fall back to the plugin defaults in `default_config.yaml`.
+
 ### 1.42.0 — performance pass
 
 - **Index loads ~50x faster on a cold process**: `_reconcile` and the library scan now use one `os.scandir` pass instead of a `Path.is_file()` stat per entry plus another per index record (965 ms → ~20 ms on a 600-file library). `health()` shares the same single pass. A failed directory listing keeps the index intact instead of dropping records.

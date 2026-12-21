@@ -1,0 +1,86 @@
+<html>
+<head><title>Agent0 Studio</title></head>
+<body>
+  <div x-data>
+    <template x-if="config">
+      <div>
+        <div class="section-title">Agent0 Studio</div>
+        <div class="section-description">
+          Defaults for image generation and the local library. Every key is optional:
+          an empty field falls back to the plugin default.
+        </div>
+
+        <div class="field">
+          <div class="field-label">
+            <div class="field-title">API base</div>
+            <div class="field-description">Agent Zero API endpoint used for generation, editing and chat.</div>
+          </div>
+          <div class="field-control">
+            <input type="text" x-model="config.api_base" placeholder="https://llm.agent-zero.ai/v1" autocomplete="off">
+          </div>
+        </div>
+
+        <div class="field">
+          <div class="field-label">
+            <div class="field-title">Default image model</div>
+            <div class="field-description">Model preselected in the studio when no saved choice exists.</div>
+          </div>
+          <div class="field-control">
+            <input type="text" x-model="config.default_model" placeholder="z-image-turbo" autocomplete="off">
+          </div>
+        </div>
+
+        <div class="field">
+          <div class="field-label">
+            <div class="field-title">Default chat model</div>
+            <div class="field-description">Vision chat model used when none is picked in the UI.</div>
+          </div>
+          <div class="field-control">
+            <input type="text" x-model="config.chat_model" placeholder="gemini-3-5-flash-lite" autocomplete="off">
+          </div>
+        </div>
+
+        <div class="field">
+          <div class="field-label">
+            <div class="field-title">Request timeout (seconds)</div>
+            <div class="field-description">How long one generation or edit request may take.</div>
+          </div>
+          <div class="field-control">
+            <input type="number" min="10" max="1800" x-model.number="config.request_timeout" placeholder="300">
+          </div>
+        </div>
+
+        <div class="field">
+          <div class="field-label">
+            <div class="field-title">Library limit</div>
+            <div class="field-description">Maximum live images kept; the oldest are moved to the trash when exceeded.</div>
+          </div>
+          <div class="field-control">
+            <input type="number" min="10" x-model.number="config.library_limit" placeholder="500">
+          </div>
+        </div>
+
+        <div class="field">
+          <div class="field-label">
+            <div class="field-title">Max style references</div>
+            <div class="field-description">Upper bound on reference images attached to one edit.</div>
+          </div>
+          <div class="field-control">
+            <input type="number" min="1" max="8" x-model.number="config.max_style_references" placeholder="4">
+          </div>
+        </div>
+
+        <div class="field">
+          <div class="field-label">
+            <div class="field-title">Catalogue refresh (seconds)</div>
+            <div class="field-description">How often the model catalogue is re-fetched for newly released models.</div>
+          </div>
+          <div class="field-control">
+            <input type="number" min="60" x-model.number="config.catalog_refresh_seconds" placeholder="600">
+          </div>
+        </div>
+      </div>
+    </template>
+  </div>
+</body>
+</html>
