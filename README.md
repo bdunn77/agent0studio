@@ -38,7 +38,7 @@ plugin's own `data/` directory and are removed with the plugin.
 | Other edits | Rotate, flip horizontal/vertical, flatten transparency |
 | Text on image | 28 bundled fonts (plus a system fallback), size, colour, outline, left/centre/right alignment, multi-line, dragged into place on the canvas |
 | Chat | Vision chat about the current image; simple edits (adjust / remove background / upscale) are executed and returned as a picture, and "create an image of …" generates one inline |
-| Library | Persistent on-disk library with thumbnails, search, sort, favourites, projects (collections with subprojects), trash with restore, duplicate cleanup, contact sheet, image details with provenance, paste an image from the clipboard (Ctrl+V) |
+| Library | Persistent on-disk library with thumbnails, search, sort, favourites, projects (collections with subprojects), trash with restore, duplicate cleanup, contact sheet, image details with provenance, paste an image from the clipboard (Ctrl+V), upload images from disk with the Upload button beside Paste image |
 | Canvas | Two-press trash button for the image on the canvas (moves it to the trash and clears every view in one step), favourite toggle, upload, info, copy |
 | Viewing | Zoom 25–400%, 1:1, full-size fit-to-screen viewer, before/after (A/B) comparison picked by thumbnail, arrow-key navigation, timeline |
 | Export | Presets for web / Instagram / print / transparent / original, with prompt, model and seed embedded in PNG/WEBP exports |
@@ -193,6 +193,12 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
   (`docs/res/a0-vector-graphics/lightSymbol.svg`), MIT licensed, copyright (c) 2025 Agent Zero, s.r.o.
 - The icon wordmark is set in **Rubik** (SIL Open Font License 1.1).
 - The 28 fonts bundled under `fonts/` are Google Fonts under their original licences (see `fonts/NOTICE.md`).
+
+### 1.43.5 — uploads filed in the library and timeline
+
+- Every user-supplied image now goes through one import path: canvas Upload, drag-and-drop onto the canvas, reference Upload and clipboard paste all store the image in the library first (via `library action=import`) and then refresh the Library grid and the Timeline, so an uploaded image is no longer canvas-only.
+- Added an **Upload** button (multi-file) to the right of **Paste image** in the Library panel; it adds the picked images to the library only, exactly like Paste image.
+- Timeline rows and library search now read the import label (e.g. the uploaded file name), so imported images are findable and not shown as "(no prompt)".
 
 ### 1.43.4 — A0 Studio name, logo and attribution
 

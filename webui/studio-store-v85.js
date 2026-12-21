@@ -607,7 +607,7 @@ export const store = createStore("agent0StudioStore", {
         const text = typeof dt.getData === "function" ? dt.getData("text/plain") : "";
         if (typing && text) return;   // pasting text into a field is a text paste
         event.preventDefault();
-        this.importPastedImages(files, { attach: true });
+        this.importImageFiles(files, { attach: true, canvas: false, source: "paste" });
       } catch (err) { /* a paste must never break the UI */ }
     });
   },
@@ -654,14 +654,32 @@ export const store = createStore("agent0StudioStore", {
     }
   },
 
-  // One entry point for a pasted image: store it in the library first (so it
-  // can be reused later from From library), then attach it as a reference.
-  async importPastedImages(files, opts) {
-    const list = Array.from(files || []).filter((f) => f && String(f.type || "").startsWith("image/"));
+  // Images dropped or picked from disk: accept declared images and files with
+  // an image extension whose browser MIME type came through empty.
+  _imageFiles(files) {
+    return Array.from(files || []).filter((f) => {
+      if (!f) return false;
+      const type = String(f.type || "");
+      if (type) return type.startsWith("image/");
+      return /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(String(f.name || ""));
+    });
+  },
+
+  // One entry point for every user-supplied image (clipboard paste, upload from
+  // disk, a drop on the canvas): store it in the library FIRST so it shows in
+  // the Library and Timeline, then act on the opts:
+  //   canvas=true  -> open the first imported asset on the canvas
+  //   attach=true  -> attach it as a style/edit reference
+  //   neither      -> it stays in the library only (like "Paste image")
+  async importImageFiles(files, opts) {
+    const list = this._imageFiles(files);
     if (!list.length) return;
-    if (this._pasteBusy) { this._notify("info", "Still importing the previous image"); return; }
-    const attach = !(opts && opts.attach === false);
-    this._pasteBusy = true;
+    if (this._importBusy) { this._notify("info", "Still importing the previous image"); return; }
+    const o = opts || {};
+    const attach = o.attach === true;
+    const toCanvas = o.canvas === true;
+    const source = o.source || "paste";
+    this._importBusy = true;
     const added = [];
     try {
       for (const file of list.slice(0, 8)) {
@@ -671,37 +689,60 @@ export const store = createStore("agent0StudioStore", {
           reader.onerror = () => resolve("");
           reader.readAsDataURL(file);
         });
-        if (!dataUrl) { this._notify("error", "Could not read the pasted image"); continue; }
+        if (!dataUrl) { this._notify("error", "Could not read the image"); continue; }
         const name = String(file.name || "").trim();
-        const label = name && !/^image\.(png|jpe?g|webp|gif)$/i.test(name) ? name : "";
+        // A clipboard image is named image.png by the browser; keep the
+        // backend's timestamped label for those. Real file names are kept.
+        const label = name && !/^image\.(png|jpe?g|webp|gif)$/i.test(name)
+          ? name.replace(/\.[a-z0-9]+$/i, "")
+          : "";
         try {
-          const data = await this._call("library", { action: "import", data: dataUrl, label, source: "paste" });
+          const data = await this._call("library", { action: "import", data: dataUrl, label, source });
           if (data.asset && data.asset.id) added.push({ asset: data.asset, dataUrl });
         } catch (err) {
-          this._notify("error", `Paste: ${err.message}`);
+          this._notify("error", `Import: ${err.message}`);
         }
       }
     } finally {
-      this._pasteBusy = false;
+      this._importBusy = false;
     }
     if (!added.length) return;
-    await this.loadLibrary(1);
-    if (!attach) {
-      this._notify("success", added.length > 1 ? `${added.length} images added to the library` : "Image added to the library");
-      return;
+    // The new assets must appear in the Library AND the Timeline at once.
+    await Promise.all([
+      this.loadLibrary(1),
+      (this.panel === "timeline" || (this.timelineItems || []).length)
+        ? this.loadTimeline() : Promise.resolve(),
+    ]);
+    if (toCanvas) {
+      const first = added[0].asset;
+      const url = first.url || `${MEDIA}?id=${encodeURIComponent(first.id)}`;
+      this.snapshot();
+      this.setImage(url, first);
+      this.adjustBase = this.image;
+      this.resetAdjust();
+      this._notify("success", added.length > 1
+        ? `${added.length} images added to the library - showing the first on the canvas`
+        : "Image added to the library and opened on the canvas");
     }
-    const replace = this.supportsStyleRefs && this.refReplaceMode;
-    const queue = replace ? [added[0]] : added;
-    let attached = 0;
-    for (const entry of queue) {
-      if (this._attachStyleRef(entry.asset, entry.dataUrl)) attached += 1;
+    if (attach) {
+      const replace = this.supportsStyleRefs && this.refReplaceMode;
+      const queue = replace ? [added[0]] : added;
+      let attached = 0;
+      for (const entry of queue) {
+        if (this._attachStyleRef(entry.asset, entry.dataUrl)) attached += 1;
+      }
+      if (attached) {
+        this._notify("success", attached > 1
+          ? `${attached} images added to the library and attached as references (${this.styleRefs.length}/${this.refLimit})`
+          : `Image added to the library and attached as a reference (${this.styleRefs.length}/${this.refLimit})`);
+      } else {
+        this._notify("info", `Added to the library - ${this.refLimit} reference(s) is the limit, so it was not attached`);
+      }
     }
-    if (attached) {
-      this._notify("success", attached > 1
-        ? `${attached} images added to the library and attached as references (${this.styleRefs.length}/${this.refLimit})`
-        : `Pasted image added to the library and attached as a reference (${this.styleRefs.length}/${this.refLimit})`);
-    } else {
-      this._notify("info", `Added to the library - ${this.refLimit} reference(s) is the limit, so it was not attached`);
+    if (!toCanvas && !attach) {
+      this._notify("success", added.length > 1
+        ? `${added.length} images added to the library`
+        : "Image added to the library");
     }
   },
 
@@ -728,13 +769,21 @@ export const store = createStore("agent0StudioStore", {
   async pasteReferenceFromClipboard() {
     const files = await this._readClipboardImages();
     if (!files) return;
-    await this.importPastedImages(files, { attach: true });
+    await this.importImageFiles(files, { attach: true, canvas: false, source: "paste" });
   },
 
   async pasteImageToLibrary() {
     const files = await this._readClipboardImages();
     if (!files) return;
-    await this.importPastedImages(files, { attach: false });
+    await this.importImageFiles(files, { attach: false, canvas: false, source: "paste" });
+  },
+
+  // Library "Upload" button: store picked files in the library only.
+  uploadToLibrary(evt) {
+    const files = Array.from((evt.target && evt.target.files) || []);
+    if (evt.target) evt.target.value = "";
+    if (!files.length) return;
+    this.importImageFiles(files, { attach: false, canvas: false, source: "upload" });
   },
 
   // -------------------------------------------------------------- shortcuts
@@ -3135,38 +3184,9 @@ export const store = createStore("agent0StudioStore", {
     const files = Array.from((evt.target && evt.target.files) || []);
     if (evt.target) evt.target.value = "";
     if (!files.length) return;
-    // References are independent of the model: add them now and let the user
-    // pick a reference-capable or editing model afterwards.
-    const limit = this.refLimit;
-    const replace = this.supportsStyleRefs && this.refReplaceMode;
-    if (replace && files.length > 1) {
-      this._notify("info", "This model takes one image - only the first file is used");
-    }
-    let added = 0;
-    for (const file of files) {
-      if (!replace && this.styleRefs.length >= limit) break;
-      if (replace && added >= 1) break;
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (!replace && this.styleRefs.length >= limit) {
-          this._notify("info", `${limit} references is the limit`);
-          return;
-        }
-        if (replace) this.styleRefs = [];
-        this.styleRefs.push({
-          id: Math.random().toString(36).slice(2, 9),
-          dataUrl: String(reader.result),
-          strength: 1,
-          label: file.name || "upload",
-        });
-        this._dropNonRefModels();
-      };
-      reader.readAsDataURL(file);
-      added += 1;
-    }
-    if (!replace && added > limit) {
-      this._notify("info", `Only ${limit} reference(s) fit - extra files ignored`);
-    }
+    // References are independent of the model: store them in the library and
+    // attach them now; the user can pick a reference-capable model afterwards.
+    this.importImageFiles(files, { attach: true, canvas: false, source: "upload" });
   },
 
   removeStyleRef(id) { this.styleRefs = this.styleRefs.filter((r) => r.id !== id); },
@@ -5115,37 +5135,24 @@ export const store = createStore("agent0StudioStore", {
     this.dragActive = false;
     if (!event) return;
     const dt = event.dataTransfer;
-    const file = dt && dt.files && dt.files[0];
-    if (!file) return;
+    const files = Array.from((dt && dt.files) || []);
+    if (!files.length) return;
     event.preventDefault();
-    if (!String(file.type || "").startsWith("image/")) {
+    const images = this._imageFiles(files);
+    if (!images.length) {
       this._notify("error", "Drop an image file to load it");
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      this.snapshot();
-      this.setImage(String(reader.result), null);
-      this.adjustBase = this.image;
-      this.resetAdjust();
-      this._notify("success", "Image dropped onto the canvas");
-    };
-    reader.readAsDataURL(file);
+    // Same path as Upload / paste: the image is filed in the library (and so
+    // shows in the Library and Timeline) and opened on the canvas.
+    this.importImageFiles(images, { attach: false, canvas: true, source: "drop" });
   },
 
   uploadImage(evt) {
-    const file = evt.target.files && evt.target.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      this.snapshot();
-      this.setImage(String(reader.result), null);
-      this.adjustBase = this.image;
-      this.resetAdjust();
-      this._notify("success", "Image loaded");
-    };
-    reader.readAsDataURL(file);
-    evt.target.value = "";
+    const files = Array.from((evt.target && evt.target.files) || []);
+    if (evt.target) evt.target.value = "";
+    if (!files.length) return;
+    this.importImageFiles(files, { attach: false, canvas: true, source: "upload" });
   },
 
   downloadImage() {

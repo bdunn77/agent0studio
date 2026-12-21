@@ -1393,7 +1393,7 @@ def list_assets(page: int = 1, per_page: int = 40,
             parts = [
                 record.get("prompt") or "", record.get("model") or "",
                 record.get("op") or "", record.get("kind") or "",
-                record.get("source") or "",
+                record.get("source") or "", record.get("label") or "",
             ]
             return " ".join(str(p) for p in parts if p).lower()
 
@@ -1705,6 +1705,7 @@ def timeline(limit: int = 80) -> list[dict]:
             "kind": record.get("kind"),
             "model": record.get("model"),
             "prompt": (record.get("prompt") or "")[:160],
+            "label": (record.get("label") or "")[:160],
             "favorite": bool(record.get("favorite")),
             "parent": record.get("parent") or "",
             "width": record.get("width"),
