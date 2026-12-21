@@ -186,6 +186,17 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 
 ## Changelog
 
+### 1.42.0 — performance pass
+
+- **Index loads ~50x faster on a cold process**: `_reconcile` and the library scan now use one `os.scandir` pass instead of a `Path.is_file()` stat per entry plus another per index record (965 ms → ~20 ms on a 600-file library). `health()` shares the same single pass. A failed directory listing keeps the index intact instead of dropping records.
+- **Batch actions write the index once**: trash / restore / favourite / file-into-project on many images used to load and rewrite the whole index per image (~40 ms each). They now share one lock, one children-count pass and one save (`studio.batch_assets`), so trashing 50 selected images is one write instead of 50.
+- **Trash count without building entries**: delete and duplicate-cleanup responses use `studio.trash_count()` (a count) instead of serialising the recent-trash list.
+- **Quieter saves**: the index backup is hard-linked (O(1)) rather than copied on every save, with a copy fallback where links are unsupported.
+- **Parent scans**: duplicate cleanup, empty-trash, the library cap eviction and asset deletion use one children-count pass instead of an O(n) scan per candidate; `_is_live_parent` no longer builds a list per record.
+- **Thumbnail cache**: a full cache evicts one entry instead of clearing everything, and purging an asset drops its cached thumbnail.
+- **UI refreshes**: `reloadLibrary` fetches the remaining pages in parallel after page 1, and the trash-sync after a delete runs the library, timeline and trash reloads together instead of in sequence.
+- Removed the two remaining lint findings (`api/chat.py` unused import, `helpers/chat_exec.py` unused variable) — `ruff --select F,E9` is clean.
+
 ### 1.41.0 — paste an image from the clipboard
 
 - **Ctrl+V anywhere inside the studio** now imports an image from the clipboard: the picture is

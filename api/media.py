@@ -9,6 +9,7 @@ once, and becomes instant on repeat views through a long-lived private cache
 because asset ids are unique per stored image.
 """
 
+import base64
 import re
 
 from helpers.api import ApiHandler, Request, Response
@@ -84,7 +85,6 @@ class Media(ApiHandler):
             thumb = studio.thumb_b64(asset_id)
             if not thumb:
                 return Response("Thumbnail not found", status=404, mimetype="text/plain")
-            import base64
             try:
                 blob = base64.b64decode(thumb)
             except Exception:

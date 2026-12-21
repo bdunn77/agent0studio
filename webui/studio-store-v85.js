@@ -3609,13 +3609,19 @@ export const store = createStore("agent0StudioStore", {
       let pages = target, first = null;
       const all = [];
       const seen = new Set();
-      for (let p = 1; p <= pages; p++) {
-        const data = await this._call("library", { ...payloadBase, page: p });
-        if (seq !== this._libSeq) return;
-        if (p === 1) {
-          first = data;
-          pages = Math.min(target, data.pages || 1);
-        }
+      // Page 1 tells us how many pages exist; the rest load in parallel. The
+      // old serial loop made a scrolled-in grid wait one round trip per page
+      // on every single delete.
+      first = await this._call("library", { ...payloadBase, page: 1 });
+      if (seq !== this._libSeq) return;
+      pages = Math.min(target, first.pages || 1);
+      const rest = [];
+      for (let p = 2; p <= pages; p++) {
+        rest.push(this._call("library", { ...payloadBase, page: p }));
+      }
+      const datas = rest.length ? await Promise.all(rest) : [];
+      if (seq !== this._libSeq) return;
+      for (const data of [first, ...datas]) {
         for (const item of (data.items || [])) {
           if (item && item.id && !seen.has(item.id)) { seen.add(item.id); all.push(item); }
         }
@@ -4311,11 +4317,16 @@ export const store = createStore("agent0StudioStore", {
       this.compareSelected = (this.compareSelected || []).filter((id) => !gone.has(id));
       if (this.compareOpen && (this.compareBatch || []).length < 2 && !this.compareReference) this.closeCompare();
     }
-    await this.reloadLibrary();
-    // Refresh the timeline whenever it is on screen or already loaded: the
-    // canvas trash used to leave the deleted event sitting in the list.
-    if (this.panel === "timeline" || (this.timelineItems || []).length) await this.loadTimeline();
-    if (this.trashOpen) await this.loadTrash();
+    // The three refreshes touch separate state; run them together so one
+    // delete waits on one round trip instead of three in sequence.
+    await Promise.all([
+      this.reloadLibrary(),
+      // Refresh the timeline whenever it is on screen or already loaded: the
+      // canvas trash used to leave the deleted event sitting in the list.
+      (this.panel === "timeline" || (this.timelineItems || []).length)
+        ? this.loadTimeline() : Promise.resolve(),
+      this.trashOpen ? this.loadTrash() : Promise.resolve(),
+    ]);
   },
 
   // ------------------------------------------------------- duplicate cleanup

@@ -39,7 +39,7 @@ class Library(ApiHandler):
                 if reason:
                     return {"ok": False, "error": reason, "blocked": True}
                 moved = studio.delete_asset(asset_id)
-                return {"ok": True, "trashed": moved, "trash_count": len(studio.list_trash(200))}
+                return {"ok": True, "trashed": moved, "trash_count": studio.trash_count()}
             if action == "import":
                 # Clipboard paste / dropped file: store the user's own image in
                 # the library so it can be used as a reference or edited later.
@@ -93,52 +93,22 @@ class Library(ApiHandler):
                 return {"ok": True, "asset": record, "url": record.get("url")}
             if action == "trash_duplicates":
                 moved = studio.trash_duplicates()
-                return {"ok": True, "trashed": moved, "trash_count": len(studio.list_trash(500))}
+                return {"ok": True, "trashed": moved, "trash_count": studio.trash_count()}
             if action == "batch":
-                # Apply one action to many ids: trash / restore / favorite / project.
+                # Apply one action (trash / restore / favorite / project) to many
+                # ids in ONE index write. The per-id loop this replaced saved the
+                # whole index once per image (~40 ms each) and scanned the index
+                # once per image for live children.
                 ids = [str(x) for x in (input.get("ids") or []) if str(x).strip()]
                 requested_total = len(ids)
                 verb = str(input.get("verb") or "").strip()
                 favorite = bool(input.get("value", True))
-                done = 0
-                blocked: list[str] = []
-                remaining = list(ids)
-                if verb == "trash":
-                    # A reference image may only go once its children are gone,
-                    # so keep retrying: a batch holding both child and parent
-                    # still ends with the parent deleted, child first.
-                    rest = list(ids)
-                    for _pass in range(len(rest) + 1):
-                        if not rest:
-                            break
-                        progressed = False
-                        leftover: list[str] = []
-                        for asset_id in rest:
-                            if studio.delete_block_reason(asset_id):
-                                leftover.append(asset_id)
-                                continue
-                            if studio.delete_asset(asset_id):
-                                done += 1
-                                progressed = True
-                        rest = leftover
-                        if not progressed:
-                            break
-                    blocked = rest
-                    remaining = []
-                for asset_id in remaining:
-                    try:
-                        if verb == "trash":
-                            done += 1 if studio.delete_asset(asset_id) else 0
-                        elif verb == "restore":
-                            done += 1 if studio.restore_asset(asset_id) else 0
-                        elif verb == "favorite":
-                            studio.update_asset(asset_id, favorite=favorite)
-                            done += 1
-                        elif verb == "project":
-                            studio.update_asset(asset_id, project=str(input.get("project") or ""))
-                            done += 1
-                    except Exception:  # noqa: BLE001
-                        continue
+                if verb not in ("trash", "restore", "favorite", "project"):
+                    return {"ok": False, "error": f"Unknown batch verb: {verb}"}
+                done, blocked = studio.batch_assets(
+                    ids, verb, favorite=favorite,
+                    project=str(input.get("project") or ""),
+                )
                 return {"ok": True, "affected": done, "requested": requested_total,
                         "blocked": blocked, "verb": verb}
             return {"ok": False, "error": f"Unknown library action: {action}"}
