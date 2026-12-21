@@ -170,6 +170,7 @@ export const store = createStore("agent0StudioStore", {
   // -------------------------------------------------------------- other edits
   upscaleFactor: 2,
   upscaleEnhance: false,
+  upscaleModel: "",
   bgTolerance: 30,
   bgFeather: 2,
   bgModel: "isnet-general-use",
@@ -2895,6 +2896,7 @@ export const store = createStore("agent0StudioStore", {
       if (newAsset && newAsset.id && action !== "adjust") {
         this.syncBatchForAsset({ ...newAsset, url: src });
       }
+      if (data.meta && data.meta.note) this._notify("info", data.meta.note);
       this._notify("success", `${action.replace(/_/g, " ")} applied`);
     } catch (err) {
       this._notify("error", err.message);
@@ -2912,7 +2914,10 @@ export const store = createStore("agent0StudioStore", {
   },
 
   upscale() {
-    this.runEdit("upscale", { factor: this.upscaleFactor, enhance: this.upscaleEnhance });
+    this.runEdit("upscale", {
+      factor: this.upscaleFactor, enhance: this.upscaleEnhance,
+      model: this.upscaleModel || undefined,
+    });
   },
 
   applyAdjust() {

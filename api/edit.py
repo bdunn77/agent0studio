@@ -240,13 +240,44 @@ class Edit(ApiHandler):
                 meta.update({"engine": engine, "model": model_name, "coverage": coverage})
             elif action == "upscale":
                 factor = float(input.get("factor") or 2)
-                out = ie.upscale(
-                    base,
-                    factor=factor,
-                    sharpen=bool(input.get("sharpen", True)),
-                    enhance=bool(input.get("enhance", False)),
-                )
-                meta.update({"factor": factor, "engine": "local-engine"})
+                model_id = str(input.get("model") or "").strip()
+                out = None
+                engine_note = ""
+                # The key's catalogue lists real upscale models (Venice
+                # `upscaler`, priced per 2x/4x tier). Try the gateway first when
+                # one is chosen; the Agent Zero gateway does not route
+                # /v1/image/upscale yet, so the call 404s and we fall back to
+                # the free local engine with a visible note instead of failing.
+                if model_id:
+                    try:
+                        client = studio.client()
+                        up_ids = {m.get("id") for m in client.list_models("upscale")}
+                        if not up_ids or model_id in up_ids:
+                            blob, mime = ie.edit_source_bytes(base, max_side=MAX_EDIT_SEND)
+                            gen = client.upscale({
+                                "model": model_id,
+                                "image": f"data:{mime};base64," + base64.b64encode(blob).decode(),
+                                "scale": "4x" if factor >= 4 else "2x",
+                                "output_format": "png",
+                            })
+                            out = ie.decode(gen.data)
+                            meta.update({"model": gen.meta.get("model") or model_id})
+                            factor = 4.0 if factor >= 4 else 2.0
+                    except Exception as exc:  # noqa: BLE001
+                        engine_note = ("Upscale model '%s' could not run on the gateway (%s); "
+                                       "used the local engine." % (model_id, str(exc)[:160]))
+                if out is None:
+                    out = ie.upscale(
+                        base,
+                        factor=factor,
+                        sharpen=bool(input.get("sharpen", True)),
+                        enhance=bool(input.get("enhance", False)),
+                    )
+                    meta.update({"factor": factor, "engine": "local-engine"})
+                else:
+                    meta.update({"factor": factor, "engine": "a0-upscale"})
+                if engine_note:
+                    meta["note"] = engine_note
             elif action == "adjust":
                 # Adjustments are absolute against a saved baseline, so returning a
                 # slider to its default restores the original pixels instead of

@@ -515,6 +515,18 @@ def _build_clarify_from_action(action: dict, instruction: str, catalog: list) ->
     }
 
 
+# "different models than those" asks for models NOT used in the last batch.
+_EXCLUDE_MODEL_RE = re.compile(
+    r"\b(?:different|other|distinct|new|fresh|unused)\s+models?\b[^.?!]{0,40}\b(?:than|from)\s+(?:those|these|the\s+(?:last|previous)\s+ones?|before)|\bmodels?\s+(?:other|different)\s+than\b",
+    re.IGNORECASE,
+)
+
+
+def _exclude_models_requested(instruction: str) -> bool:
+    """True when the user asks for models OTHER than the last batch."""
+    return bool(_EXCLUDE_MODEL_RE.search(instruction or ""))
+
+
 _SAME_MODEL_RE = re.compile(
     r"\b(?:same|previous|prior|last|those|these)\s+models?\b|"
     r"\bthe\s+models?\s+(?:from|as)\s+(?:before|last\s+time|the\s+last)\b",
@@ -671,7 +683,12 @@ def _apply(client, cfg, model, icon, instruction, raw_images, allow_actions, cat
         if not prompt and action_prompt:
             prompt = action_prompt
         elif prompt and action_prompt and not _same_model_requested(instruction) \
-                and action_prompt != prompt and _enrich_ok(prompt, action_prompt):
+                and action_prompt != prompt and (
+                    chat_plan.is_vague(prompt) or _enrich_ok(prompt, action_prompt)):
+            # A vague/meta literal ("a different prompt 3 more than those") has
+            # NO subject to preserve, so the subject-word guard must not reject
+            # the assistant's rich scene prompt. Measured: the guard did reject
+            # it and the meta fragment itself was rendered by the image model.
             # Agentic enrichment: the chat model wrote a richer prompt that
             # still contains every subject word the user asked for. Use it,
             # and record it as the chosen prompt so the reply states exactly
@@ -684,12 +701,15 @@ def _apply(client, cfg, model, icon, instruction, raw_images, allow_actions, cat
         # how to spread the batch when several pictures were asked for. The
         # chat model's own model picks (ACTION.models) take precedence when it
         # supplied valid ones, so the assistant can act as art director.
+        exclude = _previous_models(history_messages or [], catalog) \
+            if _exclude_models_requested(instruction) else None
         plan = chat_plan.build(
             instruction,
             catalog,
             action=action,
             prompt=prompt,
             default_model=str(cfg.get("default_model") or "z-image-turbo"),
+            exclude=exclude,
         )
 
         # An ambiguous model reference ("using sunburst" fits both
@@ -715,7 +735,11 @@ def _apply(client, cfg, model, icon, instruction, raw_images, allow_actions, cat
         # short subject and nothing richer was adopted above, the assistant
         # composes a proper prompt itself (subject words kept, guard-checked).
         if prompt and not compare_mode and not _same_model_requested(instruction) \
-                and not _prompt_topic(instruction):
+                and not _prompt_topic(instruction) and not chat_plan.is_vague(prompt):
+            # A meta fragment ("a different prompt 3 more than those") is not a
+            # subject: crafting a scene about it baked the instruction into the
+            # picture. Leave it for the vague branch below, which prefers the
+            # assistant's ACTION.prompt and otherwise invents a subject.
             # Is the current prompt still a terse subject fragment? Count only
             # subject words (quality adjectives and stop words excluded).
             words = [w for w in re.findall(r"[a-z']+", prompt.lower())
@@ -761,6 +785,7 @@ def _apply(client, cfg, model, icon, instruction, raw_images, allow_actions, cat
                     action=action,
                     prompt=prompt,
                     default_model=str(cfg.get("default_model") or "z-image-turbo"),
+                    exclude=exclude,
                 )
 
         # "make a cool prompt about the swiss alps": the user asks for a COMPOSED
@@ -783,6 +808,7 @@ def _apply(client, cfg, model, icon, instruction, raw_images, allow_actions, cat
                     action=action,
                     prompt=prompt,
                     default_model=str(cfg.get("default_model") or "z-image-turbo"),
+                    exclude=exclude,
                 )
 
         if compare_mode:
@@ -804,6 +830,7 @@ def _apply(client, cfg, model, icon, instruction, raw_images, allow_actions, cat
                     action=action,
                     prompt=prompt,
                     default_model=str(cfg.get("default_model") or "z-image-turbo"),
+                    exclude=exclude,
                 )
             else:
                 crafted = _craft_compare_prompt(client, model, instruction)
@@ -843,6 +870,7 @@ def _apply(client, cfg, model, icon, instruction, raw_images, allow_actions, cat
                     action=action,
                     prompt=prompt,
                     default_model=str(cfg.get("default_model") or "z-image-turbo"),
+                    exclude=exclude,
                 )
         picks = plan.get("picks") or []
         requested = {

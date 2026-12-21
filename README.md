@@ -40,8 +40,8 @@ plugin's own `data/` directory and are removed with the plugin.
 | Chat | Vision chat about the current image; simple edits (adjust / remove background / upscale) are executed and returned as a picture, and "create an image of …" generates one inline |
 | Library | Persistent on-disk library with thumbnails, search, sort, favourites, projects (collections with subprojects), trash with restore, duplicate cleanup, contact sheet, image details with provenance, paste an image from the clipboard (Ctrl+V), upload images from disk with the Upload button beside Paste image |
 | Canvas | Two-press trash button for the image on the canvas (moves it to the trash and clears every view in one step), favourite toggle, upload, info, copy |
-| Viewing | Zoom 25–400%, 1:1, full-size fit-to-screen viewer, before/after (A/B) comparison picked by thumbnail, arrow-key navigation, timeline |
-| Export | Presets for web / Instagram / print / transparent / original, with prompt, model and seed embedded in PNG/WEBP exports |
+| Viewing | Zoom 25%–1600%, 1:1, full-size fit-to-screen viewer, before/after (A/B) comparison picked by thumbnail, arrow-key navigation, timeline |
+| Export | Presets for web / Instagram / print / transparent / original; the PNG presets embed the prompt, model and seed as PNG text metadata |
 
 Keyboard shortcuts: Ctrl/Cmd+Enter generate, Ctrl/Cmd+Z undo (Shift+Z redo), Ctrl/Cmd+F focus
 search, Ctrl/Cmd+S export original, Esc closes the topmost overlay, Left/Right step through images.
@@ -81,7 +81,7 @@ Three ways to steer an edit, all local (Venice's edit endpoints have **no mask c
   composite is sent as the source; the model sees the coloured strokes in the prompt's context.
 
 **References / multi-image.** Each edit model takes up to its `maxInputImages` input images
-(3-16: Flux 3.1 = 10, GPT Image 2.x = 16, Nano Banana = 14 ...). The References picker accepts
+(up to 16: Flux 3.1 = 10, GPT Image 2.x = 16, Nano Banana = 14; 3 when the catalogue omits the field). The References picker accepts
 that many. The plugin tries `POST /v1/image/multi-edit` with all of them; if the Agent Zero
 gateway refuses that route (it currently answers `400 Invalid or unsupported image pricing
 parameters`), the run falls back to the single-image edit with the first picture and says so.
@@ -100,7 +100,7 @@ character limits, transparent background, reference caps and input-image caps al
 the live catalogue; the UI hides what a model cannot accept and the backend strips anything
 extra before sending.
 
-The gateway does not proxy `/image/upscale` (upscale stays local). The plugin cannot make
+The key's upscale models (`GET /v1/models?type=upscale`, e.g. Venice `upscaler` at 2x/4x) are listed in the Upscale picker and sent to the gateway first; the gateway does not route `/v1/image/upscale` yet (404), so the plugin falls back to the free local engine and says so in a notice. The plugin cannot make
 video or audio: the A0 key does not expose those models, and the Video/Audio tabs are disabled
 for that reason.
 
@@ -174,7 +174,8 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 
 - The gateway routes text-to-image, single-image edit (`/v1/image/edit`) and chat. It does
   not price `/image/multi-edit` (multi-image edits fall back to the first image with a note)
-  and does not proxy `/image/upscale` (upscale stays local). No video or audio.
+  and does not proxy `/image/upscale` (the key's upscale models are offered in the picker,
+  but the call 404s and upscale falls back to the local engine with a notice). No video or audio.
 - Venice's edit endpoints accept no mask channel, so mask and doodle are applied locally
   (crop + composite, or coloured sketch over the picture).
 - Some editing models intermittently answer `pricing unavailable` upstream; they are flagged
@@ -194,6 +195,8 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 - The icon wordmark is set in **Rubik** (SIL Open Font License 1.1).
 - The 28 fonts bundled under `fonts/` are Google Fonts under their original licences (see `fonts/NOTICE.md`).
 
+## Changelog
+
 ### 1.43.5 — uploads filed in the library and timeline
 
 - Every user-supplied image now goes through one import path: canvas Upload, drag-and-drop onto the canvas, reference Upload and clipboard paste all store the image in the library first (via `library action=import`) and then refresh the Library grid and the Timeline, so an uploaded image is no longer canvas-only.
@@ -205,8 +208,6 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 - Display title is now **A0 Studio** across the manifest, window title, settings screen, sidebar button, toasts, hooks and README (plugin id stays `agent0studio`).
 - Added `webui/thumbnail.jpg`: the official Agent Zero symbol framed by crop marks with an "A0 Studio" Rubik wordmark (256×256, 6.2 KB, under the Index 20 KB cap).
 - README gained a Credits section (third-party plugin disclaimer, Agent Zero mark MIT, Rubik OFL).
-
-## Changelog
 
 ### 1.43.3 — publish audit
 

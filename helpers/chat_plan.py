@@ -314,6 +314,14 @@ _VAGUE_WORDS = {
     "treat", "treats", "treating", "handle", "handles", "deal", "deals",
     "same", "see", "check", "watch", "looks", "looked", "image", "cool",
     "similar", "alike", "compare", "contrast", "across", "result", "results",
+    # Quantity/follow-up words: "a different prompt to make 3 more using
+    # different models than those" left 'more' and 'than' as the only
+    # “concrete” words, so the brief was mistaken for a real prompt and the
+    # image model drew the meta sentence itself.
+    "more", "less", "than", "another", "other", "others", "else", "again",
+    "next", "new", "fresh", "batch", "couple", "few", "remaining", "rest",
+    "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    "extra", "additional", "further", "instead", "rather",
 }
 
 
@@ -686,10 +694,20 @@ def _pick(entries: list[dict], needs: dict, hard: dict, wanted: int):
 
 
 def build(instruction: str, catalog: list, action: dict | None = None,
-          prompt: str = "", default_model: str = "") -> dict:
-    """Turn a chat request into a concrete multi-model run plan."""
+          prompt: str = "", default_model: str = "",
+          exclude: list | set | tuple | None = None) -> dict:
+    """Turn a chat request into a concrete multi-model run plan.
+
+    `exclude` lists model ids already used in the previous batch, so a
+    “different models than those” follow-up cannot silently pick the same
+    models again.
+    """
     text = instruction or ""
-    entries = [e for e in (catalog or []) if e.get("id") and not e.get("offline")]
+    skip = {str(m) for m in (exclude or []) if m}
+    entries = [
+        e for e in (catalog or [])
+        if e.get("id") and not e.get("offline") and str(e.get("id")) not in skip
+    ]
     needs = _request_needs(text)
     hard = _request_hard(text)
     count = _count(text)

@@ -532,6 +532,47 @@ class A0Client:
                          if k not in ("model", "prompt", "image")},
         })
 
+    # ----------------------------------------------------------------- upscale
+    def upscale(self, payload: dict) -> GeneratedImage:
+        """Run one AI upscale (POST /image/upscale).
+
+        The catalogue lists `type=upscale` models (Venice `upscaler`, priced per
+        2x/4x tier), but the Agent Zero gateway does not route the upscale
+        endpoint: the path answers 404 and the edit route rejects the model's
+        pricing parameters. The request is sent anyway so the plugin uses the
+        gateway the day it starts routing; today it raises ApiError(status=404)
+        and the caller falls back to the local engine with a visible note.
+        """
+        body = {k: v for k, v in payload.items() if v not in (None, "", [], {})}
+        model_id = str(body.get("model") or "").strip()
+        if not model_id:
+            raise ApiError("Choose an upscaling model first.")
+        image = body.get("image")
+        if not image:
+            raise ApiError("No source image supplied.")
+        if isinstance(image, (bytes, bytearray)):
+            body["image"] = ("data:image/png;base64,"
+                             + base64.b64encode(bytes(image)).decode())
+        elif isinstance(image, str) and not image.startswith(("data:", "http://", "https://")):
+            body["image"] = "data:image/png;base64," + image.replace("\n", "")
+        try:
+            raw, headers = self._request_raw("POST", "/image/upscale", body)
+        except ApiError as exc:
+            if getattr(exc, "status", None) == 404:
+                raise ApiError("The Agent Zero gateway does not route /v1/image/upscale yet.",
+                               404, None) from exc
+            raise
+        lower = {k.lower(): v for k, v in headers.items()}
+        mime = str(lower.get("content-type") or "").split(";")[0].strip()
+        if not mime.startswith("image/"):
+            mime = _detect_mime(raw)
+        if not raw or mime == "application/octet-stream":
+            raise ApiError("The API returned no image data.")
+        return GeneratedImage(data=raw, mime=mime, meta={
+            "model": lower.get("x-venice-model-id") or model_id,
+            "settings": {k: v for k, v in body.items() if k not in ("model", "image")},
+        })
+
     def conform_multi_edit_payload(self, body: dict) -> dict:
         """Normalize a /image/multi-edit body (modelId + images list)."""
         model_id = body.get("modelId")

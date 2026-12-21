@@ -1172,6 +1172,14 @@
             <hr style="border-color:#ffffff1a;margin:.2rem 0">
             <div>
               <label class="vs-label">Upscale</label>
+              <div class="vs-row" x-show="$store.agent0StudioStore.upscaleModels.length">
+                <select class="vs-select" style="flex:1;min-width:150px" x-model="$store.agent0StudioStore.upscaleModel">
+                  <option value="">Local engine (free)</option>
+                  <template x-for="m in $store.agent0StudioStore.upscaleModels" :key="m.id">
+                    <option :value="m.id" x-text="m.name + (m.pricing && m.pricing.upscale ? ' — ' + Object.keys(m.pricing.upscale).join('/') : '')"></option>
+                  </template>
+                </select>
+              </div>
               <div class="vs-row">
                 <select class="vs-select" style="width:110px" x-model.number="$store.agent0StudioStore.upscaleFactor">
                   <option :value="1.5">1.5x</option><option :value="2">2x</option><option :value="3">3x</option><option :value="4">4x</option>
