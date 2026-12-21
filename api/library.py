@@ -106,7 +106,7 @@ class Library(ApiHandler):
                 if verb not in ("trash", "restore", "favorite", "project"):
                     return {"ok": False, "error": f"Unknown batch verb: {verb}"}
                 done, blocked = studio.batch_assets(
-                    ids, verb, favorite=favorite,
+                    ids, verb, value=favorite,
                     project=str(input.get("project") or ""),
                 )
                 return {"ok": True, "affected": done, "requested": requested_total,

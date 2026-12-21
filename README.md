@@ -186,6 +186,10 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 
 ## Changelog
 
+### 1.43.1 — fix batch trash
+
+- Fixed the library batch handler calling `batch_assets(..., favorite=...)` when the function takes `value=` — every trash / restore / favourite / project batch (including the canvas and library trash buttons) failed with `batch_assets() got an unexpected keyword argument 'favorite'`.
+
 ### 1.43.0 — settings screen
 
 - Added `webui/config.html`, so Agent Zero now shows a settings panel for Agent0 Studio under Settings → Agent: API base, default image model, default chat model, request timeout, library limit, max style references and catalogue refresh interval. Empty fields fall back to the plugin defaults in `default_config.yaml`.
