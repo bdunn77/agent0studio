@@ -137,7 +137,7 @@ those models automatically.
 | `default_model` | Image model used when none is chosen |
 | `chat_model` | Vision chat default (any vision-capable text model can be picked in the UI) |
 | `request_timeout` | Seconds per API request |
-| `library_limit` | Maximum assets kept in the library index |
+| `library_limit` | Maximum live images kept; the oldest (never a reference with live children) are moved to the trash when exceeded |
 | `max_style_references` | Maximum attached style references |
 | `catalog_refresh_seconds` | How often the model catalogue is re-fetched (default 600) |
 
@@ -158,13 +158,15 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 |---|---|
 | `hooks.py` | install / update / uninstall lifecycle: directories and dependency install |
 | `api/` | thin handlers: `models`, `generate`, `edit`, `prompt`, `chat`, `library`, `media`, `asset_info`, `fontfile` |
+| `helpers/chat_actions.py`, `chat_exec.py`, `chat_media.py`, `chat_plan.py` | vision chat: action parsing, in-chat edit execution, image encoding for the model, reply planning |
+| `default_config.yaml` | plugin defaults merged under the user settings saved by `webui/config.html` |
 | `helpers/a0_client.py` | the only network surface: models catalogue (image + inpaint/edit), image generation, image edit, chat |
 | `helpers/image_engine.py` | local image operations with PIL + numpy |
 | `helpers/segmentation.py` | AI background removal via rembg / ONNX (optional) |
 | `helpers/studio.py` | config, API key resolution, library index and storage |
 | `helpers/fonts.py` | bundled font registry |
 | `helpers/surprise.py` | offline procedural prompt generator |
-| `webui/studio-v99.html`, `webui/studio-store-v85.js`, `webui/studio.css` | the Alpine.js UI |
+| `webui/studio-v99.html`, `webui/studio-store-v85.js`, `webui/studio.css`, `webui/config.html` | the Alpine.js UI and the plugin settings screen |
 | `extensions/webui/sidebar-quick-actions-main-start/studio-entry.html` | sidebar Quick Actions button |
 | `fonts/` | 28 bundled typefaces (OFL / Apache — see `fonts/NOTICE.md`) |
 
@@ -185,6 +187,11 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
   same seed.
 
 ## Changelog
+
+### 1.43.3 — publish audit
+
+- README: documentation drift fixed (chat helpers and `config.html` listed in the architecture table, `library_limit` described as the live-image cap that trashes the oldest images).
+- Sidebar quick-action extension wrapped in its own `x-data` scope per the plugin UI contract.
 
 ### 1.43.2 — drop unused handlers
 
