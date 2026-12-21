@@ -1,4 +1,4 @@
-"""Agent Zero API client for Agent0 Studio.
+"""Agent Zero API client for A0 Studio.
 
 Verified surface (probed live against https://llm.agent-zero.ai):
   GET  /v1/models?type=image|inpaint|upscale|text|all

@@ -354,9 +354,9 @@
 .vs-ab-targets{display:flex;align-items:center;flex-wrap:wrap;gap:.3rem;margin:.1rem 0 .3rem}
 .vs-ab-thumbs{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:.3rem;
   max-height:min(30vh,260px);overflow-y:auto;overscroll-behavior:contain;padding:3px}
-.vs-ab-thumb{position:relative;padding:0;aspect-ratio:1;border:1px solid #8895af60;border-radius:.35rem;
-  overflow:hidden;background:#15171d;cursor:pointer}
-.vs-ab-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.vs-ab-thumb{position:relative;padding:0;aspect-ratio:1;width:100%;min-width:0;border:1px solid #8895af60;border-radius:.35rem;
+  overflow:hidden;background:#15171d;cursor:pointer;display:block}
+.vs-ab-thumb img{position:absolute;inset:0;width:100%;height:100%;min-height:100%;min-width:100%;object-fit:cover;display:block}
 .vs-ab-thumb:hover{border-color:#799dff;box-shadow:inset 0 0 0 1px #799dff}
 .vs-ab-thumb[data-mark]:not([data-mark=""]){border-color:#799dff;box-shadow:inset 0 0 0 2px #799dff}
 .vs-ab-thumb-ref{border:2px solid #ffd54a;box-shadow:0 0 0 1px #ffd54a66,0 0 8px #ffd54a33}
@@ -514,6 +514,7 @@
     max-height:none;overflow:visible;padding:.1rem}
   .vs-trash-grid{grid-template-columns:repeat(auto-fill,minmax(88px,1fr));max-height:none;overflow:visible}
   .vs-thumb,.vs-trash-grid .vs-thumb{min-height:92px}
+  .vs-ab-thumb{min-height:64px}
   .vs-card{padding:.55rem}
   .vs-top{gap:.4rem}
   .vs-tab{padding:.4rem .7rem;font-size:.9rem}
@@ -525,8 +526,8 @@
 }
 
 @supports not (aspect-ratio: 1 / 1){
-  .vs-thumb{height:0;padding-bottom:100%;min-height:0}
-  .vs-thumb img{position:absolute;inset:0;width:100%;height:100%}
+  .vs-thumb,.vs-ab-thumb{height:0;padding-bottom:100%;min-height:0}
+  .vs-thumb img,.vs-ab-thumb img{position:absolute;inset:0;width:100%;height:100%}
 }
 
 /* touch screens have no hover: show the per-thumb controls permanently */

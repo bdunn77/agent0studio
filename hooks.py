@@ -1,4 +1,4 @@
-"""Agent0 Studio lifecycle hooks (framework runtime).
+"""A0 Studio lifecycle hooks (framework runtime).
 
 install() prepares directories and makes sure the image libraries the plugin
 needs are present in the framework runtime, so a fresh Agent Zero install is
@@ -59,10 +59,10 @@ def install() -> None:
         still = [pkg for pkg, mod in REQUIRED.items() if not _module_present(mod)]
         if still:
             raise RuntimeError(
-                "Agent0 Studio could not install required packages ("
+                "A0 Studio could not install required packages ("
                 + ", ".join(still) + ")" + (f": {error}" if error else "")
             )
-        PrintStyle().print("Agent0 Studio: installed " + ", ".join(missing))
+        PrintStyle().print("A0 Studio: installed " + ", ".join(missing))
 
     optional_missing = [pkg for pkg, mod in OPTIONAL.items() if not _module_present(mod)]
     if optional_missing:
@@ -70,12 +70,12 @@ def install() -> None:
     absent = [pkg for pkg, mod in OPTIONAL.items() if not _module_present(mod)]
     if absent:
         PrintStyle().print(
-            "Agent0 Studio: AI background removal unavailable (" + ", ".join(absent)
+            "A0 Studio: AI background removal unavailable (" + ", ".join(absent)
             + "); flood-fill fallback active"
         )
     else:
-        PrintStyle().print("Agent0 Studio: AI background removal ready")
-    PrintStyle().print("Agent0 Studio installed and ready")
+        PrintStyle().print("A0 Studio: AI background removal ready")
+    PrintStyle().print("A0 Studio installed and ready")
 
 
 def pre_update() -> None:
@@ -85,4 +85,4 @@ def pre_update() -> None:
 
 def uninstall() -> None:
     """Library data lives under the plugin directory and is removed with it."""
-    PrintStyle().print("Agent0 Studio removed")
+    PrintStyle().print("A0 Studio removed")

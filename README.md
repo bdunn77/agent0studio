@@ -1,6 +1,6 @@
-# Agent0 Studio — Agent Zero plugin
+# A0 Studio — Agent Zero plugin
 
-![Agent0 Studio in action](webui/header.gif)
+![A0 Studio in action](webui/header.gif)
 
 A Venice-Studio-style image workspace that runs entirely on your **Agent Zero API key**
 (`llm.agent-zero.ai`). Generate images with the full Agent Zero image catalogue, edit them
@@ -186,6 +186,20 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 - Seeds are sent and stored, but the gateway does not guarantee identical output for the
   same seed.
 
+## Credits
+
+- **A0 Studio** is a third-party community plugin for Agent Zero, not an official Agent Zero product.
+- The plugin icon (`webui/thumbnail.jpg`) uses the Agent Zero symbol from the Agent Zero framework
+  (`docs/res/a0-vector-graphics/lightSymbol.svg`), MIT licensed, copyright (c) 2025 Agent Zero, s.r.o.
+- The icon wordmark is set in **Rubik** (SIL Open Font License 1.1).
+- The 28 fonts bundled under `fonts/` are Google Fonts under their original licences (see `fonts/NOTICE.md`).
+
+### 1.43.4 — A0 Studio name, logo and attribution
+
+- Display title is now **A0 Studio** across the manifest, window title, settings screen, sidebar button, toasts, hooks and README (plugin id stays `agent0studio`).
+- Added `webui/thumbnail.jpg`: the official Agent Zero symbol framed by crop marks with an "A0 Studio" Rubik wordmark (256×256, 6.2 KB, under the Index 20 KB cap).
+- README gained a Credits section (third-party plugin disclaimer, Agent Zero mark MIT, Rubik OFL).
+
 ## Changelog
 
 ### 1.43.3 — publish audit
@@ -203,7 +217,7 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 
 ### 1.43.0 — settings screen
 
-- Added `webui/config.html`, so Agent Zero now shows a settings panel for Agent0 Studio under Settings → Agent: API base, default image model, default chat model, request timeout, library limit, max style references and catalogue refresh interval. Empty fields fall back to the plugin defaults in `default_config.yaml`.
+- Added `webui/config.html`, so Agent Zero now shows a settings panel for A0 Studio under Settings → Agent: API base, default image model, default chat model, request timeout, library limit, max style references and catalogue refresh interval. Empty fields fall back to the plugin defaults in `default_config.yaml`.
 
 ### 1.42.0 — performance pass
 

@@ -1,4 +1,4 @@
-"""Image editing operations for Agent0 Studio.
+"""Image editing operations for A0 Studio.
 
 Two families live here:
   * local pixel tools (remove_bg, upscale, adjust, crop, rotate, flip, resize,

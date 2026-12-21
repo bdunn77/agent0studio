@@ -1,8 +1,8 @@
 <html>
 <head>
-  <title>Agent0 Studio</title>
-  <link rel="stylesheet" href="/plugins/agent0studio/webui/studio.css?v=1797815327">
-  <script type="module" src="/plugins/agent0studio/webui/studio-store-v85.js?v=1797815327"></script>
+  <title>A0 Studio</title>
+  <link rel="stylesheet" href="/plugins/agent0studio/webui/studio.css?v=1797900100">
+  <script type="module" src="/plugins/agent0studio/webui/studio-store-v85.js?v=1797900100"></script>
 </head>
 <body>
 <div x-data>
@@ -405,17 +405,25 @@
               <template x-if="$store.agent0StudioStore.refPickerOpen">
                 <div style="margin-top:.35rem">
                   <input class="vs-input" type="text" placeholder="Filter your library"
-                         x-model="$store.agent0StudioStore.refPickerQuery" style="width:100%">
-                  <div class="vs-ab-thumbs" style="margin-top:.25rem">
+                         x-model="$store.agent0StudioStore.refPickerQuery"
+                         @input.debounce.250ms="$store.agent0StudioStore.reloadRefPicker()"
+                         style="width:100%">
+                  <div class="vs-ab-thumbs" data-ref-picker="1" style="margin-top:.25rem"
+                       @scroll.passive="$store.agent0StudioStore.onRefPickerScroll($event)">
                     <template x-for="item in $store.agent0StudioStore.refPickableLibrary" :key="item.id">
                       <button type="button" class="vs-ab-thumb"
                               :title="item.label || item.prompt || item.id"
                               @click="$store.agent0StudioStore.addRefFromLibrary(item)">
-                        <img :src="$store.agent0StudioStore.thumbSrc(item)" alt="">
+                        <img :src="$store.agent0StudioStore.thumbSrc(item)" alt="" loading="lazy" decoding="async">
                       </button>
                     </template>
                   </div>
-                  <div class="vs-hint" x-show="!$store.agent0StudioStore.refPickableLibrary.length">
+                  <div class="vs-hint" style="display:none;text-align:center;padding:.2rem"
+                       x-show="$store.agent0StudioStore.refPickerLoading && $store.agent0StudioStore.refPickerItems.length">Loading more…</div>
+                  <div class="vs-hint" style="display:none;text-align:center;padding:.2rem;opacity:.6"
+                       x-show="!$store.agent0StudioStore.refPickerLoading && $store.agent0StudioStore.refPickerItems.length && $store.agent0StudioStore.refPickerPage >= $store.agent0StudioStore.refPickerPages"
+                       x-text="'All ' + $store.agent0StudioStore.refPickerTotal + ' library images reachable'"></div>
+                  <div class="vs-hint" x-show="!$store.agent0StudioStore.refPickerLoading && !$store.agent0StudioStore.refPickableLibrary.length">
                     No matching library image yet.
                   </div>
                 </div>

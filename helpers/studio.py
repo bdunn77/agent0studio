@@ -1051,7 +1051,7 @@ def export_asset(asset_id: str, preset: str = "web") -> tuple[bytes, str, str]:
         "seed": str(record.get("seed") if record.get("seed") is not None else ""),
         "op": str(record.get("op") or record.get("kind") or ""),
         "asset": str(record.get("id") or ""),
-        "software": "Agent0 Studio",
+        "software": "A0 Studio",
     }
     try:
         from PIL import PngImagePlugin

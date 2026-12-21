@@ -242,6 +242,15 @@ export const store = createStore("agent0StudioStore", {
   libraryPage: 1,
   libraryPages: 1,
   libraryLoadingMore: false,   // an infinite-scroll page request is in flight
+  // The reference picker scrolls the WHOLE library on its own paged cursor. It
+  // used to read the main grid's `library` array, so it could never show more
+  // images than the main grid happened to have loaded.
+  refPickerItems: [],
+  refPickerTotal: 0,
+  refPickerPage: 1,
+  refPickerPages: 1,
+  refPickerLoading: false,
+  _refPickSeq: 0,
   _libRestoreScroll: null,     // scroll offset to keep across a reload
   _libRestoring: false,        // a reload is swapping the grid; ignore scroll events
   project: "",          // "" = all projects
@@ -413,9 +422,9 @@ export const store = createStore("agent0StudioStore", {
     return `${prefix || "b"}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   },
   _notify(kind, message) {
-    if (kind === "error") toastFrontendError(message, "Agent0 Studio");
-    else if (kind === "success") toastFrontendSuccess(message, "Agent0 Studio");
-    else toastFrontendInfo(message, "Agent0 Studio");
+    if (kind === "error") toastFrontendError(message, "A0 Studio");
+    else if (kind === "success") toastFrontendSuccess(message, "A0 Studio");
+    else toastFrontendInfo(message, "A0 Studio");
   },
 
   async _call(name, payload) {
@@ -3169,17 +3178,68 @@ export const store = createStore("agent0StudioStore", {
 
   toggleRefPicker() {
     this.refPickerOpen = !this.refPickerOpen;
-    if (this.refPickerOpen && !(this.library || []).length) this.loadLibrary(1);
+    if (this.refPickerOpen) this.reloadRefPicker();
+  },
+
+  // The picker keeps its own list and page cursor, fetched from the full
+  // library via the backend `q` search (which looks at every page, not just
+  // the ones the main grid has scrolled in). Kept separate from `library` so
+  // scrolling the picker never disturbs the main grid.
+  async loadRefPicker(page, append) {
+    const seq = ++this._refPickSeq;
+    const wantAppend = !!append;
+    const targetPage = Math.max(1, Number(page) || 1);
+    this.refPickerLoading = true;
+    try {
+      const data = await this._call("library", {
+        action: "list", page: targetPage, per_page: 40,
+        favorites: false, sort: this.sortOrder || "newest",
+        q: this.refPickerQuery || "",
+      });
+      if (seq !== this._refPickSeq) return;
+      const incoming = data.items || [];
+      if (wantAppend) {
+        const seen = new Set((this.refPickerItems || []).map((i) => i.id));
+        this.refPickerItems = [...(this.refPickerItems || []), ...incoming.filter((i) => !seen.has(i.id))];
+      } else {
+        this.refPickerItems = incoming;
+      }
+      this.refPickerTotal = data.total || 0;
+      this.refPickerPage = data.page || targetPage;
+      this.refPickerPages = data.pages || 1;
+    } catch (err) {
+      if (seq !== this._refPickSeq) return;
+      this._notify("error", `Library: ${err.message}`);
+    } finally {
+      if (seq === this._refPickSeq) this.refPickerLoading = false;
+    }
+  },
+
+  async reloadRefPicker() {
+    this.refPickerItems = [];
+    this.refPickerPage = 1;
+    this.refPickerPages = 1;
+    await this.loadRefPicker(1, false);
+  },
+
+  async refPickerLoadMore() {
+    if (this.refPickerLoading) return;
+    if ((this.refPickerPage || 1) >= (this.refPickerPages || 1)) return;
+    await this.loadRefPicker((this.refPickerPage || 1) + 1, true);
+  },
+
+  onRefPickerScroll(ev) {
+    const el = ev && ev.target;
+    if (!el) return;
+    const remaining = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (remaining <= Math.max(160, el.clientHeight * 0.8)) this.refPickerLoadMore();
   },
 
   get refPickableLibrary() {
-    const q = (this.refPickerQuery || "").toLowerCase();
+    // Text filtering happens server-side (q searches the whole library); here
+    // we only hide images already attached as references.
     const used = new Set((this.styleRefs || []).map((r) => r.assetId).filter(Boolean));
-    return (this.library || []).filter((item) => {
-      if (used.has(item.id)) return false;
-      if (!q) return true;
-      return `${item.label || ""} ${item.prompt || ""} ${item.op || ""}`.toLowerCase().includes(q);
-    });
+    return (this.refPickerItems || []).filter((item) => !used.has(item.id));
   },
 
   // Add one library image as a reference. The model is left alone: the user

@@ -1,4 +1,4 @@
-"""Local image editing helpers for Agent0 Studio.
+"""Local image editing helpers for A0 Studio.
 
 Everything here runs in-process with PIL + numpy so that background removal,
 upscaling, adjustments, cropping and text work without any Venice edit endpoint
