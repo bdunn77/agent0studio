@@ -27,7 +27,6 @@ KNOWN_MODELS = [
 
 _LOCK = threading.Lock()
 _SESSIONS: dict[str, object] = {}
-_IMPORT_ERROR: str | None = None
 
 
 @dataclass
@@ -39,17 +38,11 @@ class Cutout:
 
 
 def rembg_available() -> bool:
-    global _IMPORT_ERROR
     try:
         import rembg  # noqa: F401
         return True
-    except Exception as exc:  # noqa: BLE001
-        _IMPORT_ERROR = str(exc)
+    except Exception:  # noqa: BLE001
         return False
-
-
-def import_error() -> str:
-    return _IMPORT_ERROR or ""
 
 
 def _session(model: str):
@@ -110,12 +103,3 @@ def remove(image: Image.Image, model: str = DEFAULT_MODEL,
         coverage=_coverage(result.split()[3]),
     )
 
-
-def status() -> dict:
-    return {
-        "available": rembg_available(),
-        "error": import_error(),
-        "models": KNOWN_MODELS,
-        "default": DEFAULT_MODEL,
-        "loaded": sorted(_SESSIONS),
-    }

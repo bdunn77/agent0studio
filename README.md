@@ -157,7 +157,7 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 | Path | Role |
 |---|---|
 | `hooks.py` | install / update / uninstall lifecycle: directories and dependency install |
-| `api/` | thin handlers: `models`, `generate`, `edit`, `prompt`, `chat`, `library`, `media`, `asset_info`, `fontfile`, `status`, `reload` |
+| `api/` | thin handlers: `models`, `generate`, `edit`, `prompt`, `chat`, `library`, `media`, `asset_info`, `fontfile` |
 | `helpers/a0_client.py` | the only network surface: models catalogue (image + inpaint/edit), image generation, image edit, chat |
 | `helpers/image_engine.py` | local image operations with PIL + numpy |
 | `helpers/segmentation.py` | AI background removal via rembg / ONNX (optional) |
@@ -185,6 +185,10 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
   same seed.
 
 ## Changelog
+
+### 1.43.2 — drop unused handlers
+
+- Removed `api/status.py` and `api/reload.py` (no UI or framework callers; `reload` was a loopback-only dev helper). Removed the now-orphaned `segmentation.status()`, `import_error()` and `_IMPORT_ERROR` that only `api/status.py` used.
 
 ### 1.43.1 — fix batch trash
 
