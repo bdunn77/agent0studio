@@ -193,6 +193,11 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 
 ## Changelog
 
+### 1.46.3 - regression sweep after the full-window change
+
+- The floating mobile **Exit** pill (shown at <=1024px) sat on top of the Generate button in the full-window studio. The header with its x close button is now always on screen in the default view, so the pill is no longer shown.
+- Verified the full-window studio end to end at 1536px and 900px: open, canvas image load, adjust preview canvas, Tools panel, Media/Timeline (80 events), Trash, image details, expand library (uniform rows, no stacking), shrink, close (modal classes cleaned up), 0 console errors.
+
 ### 1.46.2 - From library picker reaches the whole library
 
 - The **From library** reference picker no longer stops at the first page of 40 images: after page 1 the remaining pages are fetched and appended automatically (cancelled only by a new filter text), the same way the main library grid works.

@@ -567,7 +567,12 @@
 .modal-inner.vs-lib-host .modal-scroll,.modal-inner:has(.vs-root.vs-lib-expanded) .modal-scroll{height:auto;padding:0 !important;overflow:hidden !important}
 .modal-inner.vs-lib-host .modal-bd,.modal-inner:has(.vs-root.vs-lib-expanded) .modal-bd{height:100%;min-height:0}
 .modal-inner.vs-lib-host .modal-bd > div,.modal-inner:has(.vs-root.vs-lib-expanded) .modal-bd > div{height:100%}
-.vs-root.vs-lib-expanded .vs-mobile-exit{display:none !important}
+/* The full-window studio keeps its header (and its x close button) on screen
+   in every view; the floating Exit pill only covered controls (it sat on the
+   Generate button at narrow widths), so it is not shown. */
+.vs-root.vs-lib-expanded .vs-mobile-exit,
+.vs-root.vs-lib-expanded ~ * .vs-mobile-exit,
+body:has(.vs-root) .vs-mobile-exit{display:none !important}
 
 /* The library picker lists the WHOLE library (pages are pulled in the
    background), so it grows with the studio page instead of being a 260px
