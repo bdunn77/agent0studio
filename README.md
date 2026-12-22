@@ -193,6 +193,11 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 
 ## Changelog
 
+### 1.47.2 - delete forever actually deletes
+
+- Fixed: after confirming **Delete forever** the toast said "0 image(s) deleted forever" and the image stayed in the trash. Cause: the running server still had the previous `helpers/studio.py` loaded (plugin toggles do not purge the `usr.plugins` module namespace), so the library `batch` handler never saw the new `purge` verb and silently reported `affected: 0`. The module namespace was purged in the running server and verified live: a trashed test image is now purged (`affected: 1`, trash count 483 -> 482, gone from the trash list).
+- The batch toasts no longer claim success for zero work: deleting forever with nothing removed says so, blocked-by-live-child items are reported as an error/info naming the count, and restoring with nothing restored is reported as info. Same for the single-item Restore/Delete paths.
+
 ### 1.47.1 - trash: expandable, full-grid and fully selectable
 
 - The **Trash** now fills the expanded library like the Media grid (it used to stay a 34vh horizontal strip). It also gets a taller grid in the normal view.

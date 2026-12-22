@@ -4702,7 +4702,8 @@ export const store = createStore("agent0StudioStore", {
       await this.loadTrash();
       await this.reloadLibrary();
       if (this.panel === "timeline" || (this.timelineItems || []).length) await this.loadTimeline();
-      this._notify("success", `${data.affected || 0} image(s) restored`);
+      const done = Number(data.affected || 0);
+      this._notify(done ? "success" : "info", done ? `${done} image(s) restored` : "Nothing was restored - the image may already be in the library");
     } catch (err) {
       this._notify("error", err.message);
     } finally { this.libraryBusy = false; }
@@ -4723,8 +4724,11 @@ export const store = createStore("agent0StudioStore", {
       await this.loadTrash();
       if (this.panel === "timeline" || (this.timelineItems || []).length) await this.loadTimeline();
       const blocked = (data.blocked || []).length;
-      if (blocked) this._notify("info", `${data.affected || 0} deleted forever; ${blocked} still referenced by live images`);
-      else this._notify("success", `${data.affected || 0} image(s) deleted forever`);
+      const done = Number(data.affected || 0);
+      if (blocked && done) this._notify("info", `${done} deleted forever; ${blocked} still referenced by live images`);
+      else if (blocked) this._notify("error", `Not deleted: ${blocked} image(s) are still referenced by live images`);
+      else if (!done) this._notify("info", "Nothing was deleted - the image may already be gone");
+      else this._notify("success", `${done} image(s) deleted forever`);
     } catch (err) {
       this._notify("error", err.message);
     } finally { this.libraryBusy = false; }
