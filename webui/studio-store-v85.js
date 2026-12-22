@@ -3221,13 +3221,17 @@ export const store = createStore("agent0StudioStore", {
     const seq = ++this._refPickSeq;
     const wantAppend = !!append;
     const targetPage = Math.max(1, Number(page) || 1);
+    // A fresh load (open / filter change) starts a new picker view and cancels
+    // any fill still running for an older query.
+    if (!wantAppend) this._refPickToken = (this._refPickToken || 0) + 1;
+    const payload = {
+      action: "list", per_page: 40,
+      favorites: false, sort: this.sortOrder || "newest",
+      q: this.refPickerQuery || "",
+    };
     this.refPickerLoading = true;
     try {
-      const data = await this._call("library", {
-        action: "list", page: targetPage, per_page: 40,
-        favorites: false, sort: this.sortOrder || "newest",
-        q: this.refPickerQuery || "",
-      });
+      const data = await this._call("library", { ...payload, page: targetPage });
       if (seq !== this._refPickSeq) return;
       const incoming = data.items || [];
       if (wantAppend) {
@@ -3239,11 +3243,39 @@ export const store = createStore("agent0StudioStore", {
       this.refPickerTotal = data.total || 0;
       this.refPickerPage = data.page || targetPage;
       this.refPickerPages = data.pages || 1;
+      // The picker must reach the WHOLE library, not just its first page: keep
+      // pulling the remaining pages in the background instead of waiting for
+      // the small scroll box to be scrolled.
+      if (!wantAppend && (this.refPickerPages || 1) > 1) {
+        this._fillRefPickerRest(this._refPickToken, payload);
+      }
     } catch (err) {
       if (seq !== this._refPickSeq) return;
       this._notify("error", `Library: ${err.message}`);
     } finally {
       if (seq === this._refPickSeq) this.refPickerLoading = false;
+    }
+  },
+
+  async _fillRefPickerRest(token, payloadBase) {
+    let guard = 0;
+    while (token === this._refPickToken && (this.refPickerPage || 1) < (this.refPickerPages || 1) && guard < 60) {
+      guard += 1;
+      const nextPage = (this.refPickerPage || 1) + 1;
+      try {
+        const data = await this._call("library", { ...payloadBase, page: nextPage });
+        if (token !== this._refPickToken) return;
+        const incoming = data.items || [];
+        const seen = new Set((this.refPickerItems || []).map((i) => i.id));
+        const fresh = incoming.filter((i) => i && i.id && !seen.has(i.id));
+        if (fresh.length) this.refPickerItems = [...(this.refPickerItems || []), ...fresh];
+        if (data.total) this.refPickerTotal = data.total;
+        this.refPickerPage = Math.max(this.refPickerPage || 1, data.page || nextPage);
+        if (data.pages) this.refPickerPages = data.pages;
+        if (!incoming.length) break;
+      } catch (err) {
+        return;
+      }
     }
   },
 

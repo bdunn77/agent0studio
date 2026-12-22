@@ -193,6 +193,11 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 
 ## Changelog
 
+### 1.46.2 - From library picker reaches the whole library
+
+- The **From library** reference picker no longer stops at the first page of 40 images: after page 1 the remaining pages are fetched and appended automatically (cancelled only by a new filter text), the same way the main library grid works.
+- The picker is no longer a capped 260px scroll box: it grows with the studio and lays out in a denser grid, so every library image is reachable by normal page scrolling. The filter searches the whole library.
+
 ### 1.46.1 - library shows every image
 
 - The library now loads **all** images on open instead of only the first page of 40: after page 1 the remaining pages are fetched and appended automatically (cancelled only by a new filter/sort, so a concurrent append cannot cut it short).

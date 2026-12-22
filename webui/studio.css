@@ -568,3 +568,8 @@
 .modal-inner.vs-lib-host .modal-bd,.modal-inner:has(.vs-root.vs-lib-expanded) .modal-bd{height:100%;min-height:0}
 .modal-inner.vs-lib-host .modal-bd > div,.modal-inner:has(.vs-root.vs-lib-expanded) .modal-bd > div{height:100%}
 .vs-root.vs-lib-expanded .vs-mobile-exit{display:none !important}
+
+/* The library picker lists the WHOLE library (pages are pulled in the
+   background), so it grows with the studio page instead of being a 260px
+   letterbox that hides most of it. The A/B picker keeps its capped height. */
+.vs-ab-thumbs[data-ref-picker]{max-height:none;overflow:visible;grid-template-columns:repeat(auto-fill,minmax(72px,1fr));gap:.35rem}
