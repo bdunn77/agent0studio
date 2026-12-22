@@ -144,6 +144,8 @@ export const store = createStore("agent0StudioStore", {
   panning: false,      // true while a left-drag pan is in progress
   fullView: false,
   fullViewFit: true,   // true = scale to screen, false = actual pixels
+  fullViewScale: 1,    // zoom inside the full size viewer
+  fullViewPan: { x: 0, y: 0 },
 
   // --------------------------------------------------------------- adjustments
   brightness: 1,
@@ -2343,10 +2345,87 @@ export const store = createStore("agent0StudioStore", {
     this.setZoom(natural / shown);
   },
 
-  openFullView() { if (this.image) { this.fullView = true; this.fullViewFit = true; } },
+  openFullView() {
+    if (!this.image) return;
+    this.fullView = true;
+    this.fullViewFit = true;
+    this.fullViewScale = 1;
+    this.fullViewPan = { x: 0, y: 0 };
+  },
 
-  toggleFullViewFit() { this.fullViewFit = !this.fullViewFit; },
-  closeFullView() { this.fullView = false; },
+  toggleFullViewFit() { this.fullViewFit = !this.fullViewFit; this.fullViewPan = { x: 0, y: 0 }; },
+  closeFullView() { this.fullView = false; this.fullViewScale = 1; this.fullViewPan = { x: 0, y: 0 }; this.disarmCanvasDelete(); },
+
+  // Zoom inside the full size viewer: the fit mode scales the contained image,
+  // so the same - / % / + strip works there as on the canvas.
+  get fullViewPercent() { return Math.round((Number(this.fullViewScale) || 1) * 100); },
+  fullViewZoomIn() { this.fullViewScale = Math.min(8, Math.round((Number(this.fullViewScale) || 1) * 1.25 * 1000) / 1000); },
+  fullViewZoomOut() { this.fullViewScale = Math.max(0.25, Math.round((Number(this.fullViewScale) || 1) * 0.8 * 1000) / 1000); },
+  fullViewZoomReset() { this.fullViewScale = 1; this.fullViewPan = { x: 0, y: 0 }; },
+
+  // Drag-to-pan while the viewer is zoomed past its box (fit mode only; the
+  // actual-pixels mode pans with scrollbars through startCanvasPan).
+  startFullViewPan(evt) {
+    if (!evt || evt.button !== 0) return;
+    if (this.fullViewFit && (Number(this.fullViewScale) || 1) <= 1) return;
+    const t = evt.target;
+    if (t && t.closest && t.closest("button, input, select, a, label")) return;
+    const sx = evt.clientX, sy = evt.clientY;
+    const x0 = this.fullViewPan.x, y0 = this.fullViewPan.y;
+    let moved = false;
+    const move = (e) => {
+      const dx = e.clientX - sx, dy = e.clientY - sy;
+      if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
+      this.fullViewPan = { x: x0 + dx, y: y0 + dy };
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      if (moved) this._panMovedAt = Date.now();
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    evt.preventDefault();
+  },
+
+  // Trash the image shown in the full size viewer and step on to the next one
+  // in the sequence, so the viewer never ends up pointing at a deleted image.
+  async fullViewTrash() {
+    if (!this.image) return;
+    if (!this.canvasDeleteArmed) { this.armCanvasDelete(); return; }
+    const idx = this.navIndex;
+    const id = this.imageAssetId;
+    this.disarmCanvasDelete();
+    await this.deleteCanvasImage();
+    if (!this.fullView) return;
+    const items = this.navItems;
+    if (!id || !items.length) { this.closeFullView(); return; }
+    const next = items[Math.min(Math.max(idx, 0), items.length - 1)];
+    if (!next) { this.closeFullView(); return; }
+    this.setImage(next.url, next);
+    this.adjustBase = next.url;
+    this.resetAdjust();
+    this.enrichCurrentAsset();
+  },
+
+  // Tools / Info from the full size viewer: close the overlay first so the
+  // panel it opens is visible (the expanded library hides the tools panel).
+  fullViewTools() {
+    this.closeFullView();
+    if (this.libraryExpanded) this.toggleLibraryExpanded(false);
+    this.panel = "tools";
+  },
+
+  fullViewCompare() {
+    this.closeFullView();
+    if (this.libraryExpanded) this.toggleLibraryExpanded(false);
+    this.toggleCompare();
+  },
+
+  fullViewShowInfo() {
+    const a = this.currentAsset || (this.imageAssetId ? { id: this.imageAssetId } : null);
+    if (a) this.showInfo(a);
+  },
 
   // Background click closes the full size viewer, unless it was the tail end
   // of a drag-pan (releasing the mouse over the backdrop must not close it).
@@ -5123,8 +5202,10 @@ export const store = createStore("agent0StudioStore", {
   // The list being walked is the last generation batch when there is one,
   // because that is the comparison case, and otherwise the visible library page.
   get navItems() {
+    // In the expanded library the sequence being browsed is the library grid
+    // itself, not the last generation batch.
     const batch = (this.lastBatch || []).filter((b) => b && (b.url || b.id));
-    if (batch.length > 1) return batch;
+    if (!this.libraryExpanded && batch.length > 1) return batch;
     return (this.library || []).map((item) => ({
       id: item.id,
       url: `${MEDIA}?id=${item.id}`,
@@ -5167,6 +5248,9 @@ export const store = createStore("agent0StudioStore", {
     this.setImage(item.url, item);
     this.adjustBase = item.url;
     this.resetAdjust();
+    this.fullViewScale = 1;
+    this.fullViewPan = { x: 0, y: 0 };
+    this.disarmCanvasDelete();
     this.enrichCurrentAsset();
   },
 

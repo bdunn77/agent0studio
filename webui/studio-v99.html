@@ -1,8 +1,8 @@
 <html>
 <head>
   <title>A0 Studio</title>
-  <link rel="stylesheet" href="/plugins/agent0studio/webui/studio.css?v=1797970275">
-  <script type="module" src="/plugins/agent0studio/webui/studio-store-v85.js?v=1797970275"></script>
+  <link rel="stylesheet" href="/plugins/agent0studio/webui/studio.css?v=1797971271">
+  <script type="module" src="/plugins/agent0studio/webui/studio-store-v85.js?v=1797971271"></script>
 </head>
 <body>
 <div x-data>
@@ -1458,22 +1458,103 @@
   <template x-if="$store.agent0StudioStore">
     <div class="vs-overlays">
       <div class="vs-fullview" x-show="$store.agent0StudioStore.fullView" style="display:none" @click.self="$store.agent0StudioStore.closeFullView()">
-        <div class="vs-fullview-bar">
-          <span x-text="'Full size - '+$store.agent0StudioStore.imageWidth+' x '+$store.agent0StudioStore.imageHeight"></span>
+        <div class="vs-fullview-bar vs-fv-bar">
+          <span class="vs-fv-title" x-text="'Full size - '+$store.agent0StudioStore.imageWidth+' x '+$store.agent0StudioStore.imageHeight"></span>
+          <div class="vs-fv-left">
+            <button class="vs-btn vs-nav-btn" @click="$store.agent0StudioStore.prevImage()"
+                    :disabled="!$store.agent0StudioStore.canNavPrev"
+                    title="Previous image (Left arrow)">&larr;</button>
+            <span class="vs-nav-pos" x-show="$store.agent0StudioStore.navPosition"
+                  x-text="$store.agent0StudioStore.navPosition"></span>
+            <button class="vs-btn vs-nav-btn" @click="$store.agent0StudioStore.nextImage()"
+                    :disabled="!$store.agent0StudioStore.canNavNext"
+                    title="Next image (Right arrow)">&rarr;</button>
+            <button class="vs-btn vs-zoom-btn" @click="$store.agent0StudioStore.fullViewZoomOut()"
+                    :disabled="$store.agent0StudioStore.fullViewScale <= 0.25" title="Zoom out">&minus;</button>
+            <button class="vs-btn vs-zoom-label" @click="$store.agent0StudioStore.fullViewZoomReset()"
+                    title="Reset zoom" x-text="$store.agent0StudioStore.fullViewPercent + '%'"></button>
+            <button class="vs-btn vs-zoom-btn" @click="$store.agent0StudioStore.fullViewZoomIn()"
+                    :disabled="$store.agent0StudioStore.fullViewScale >= 8" title="Zoom in">+</button>
+            <button class="vs-btn" :class="!$store.agent0StudioStore.fullViewFit && 'vs-btn-primary'"
+                    @click="$store.agent0StudioStore.toggleFullViewFit()"
+                    x-text="$store.agent0StudioStore.fullViewFit ? '1:1' : 'Fit'"
+                    title="Toggle between fit-to-screen and actual pixels"></button>
+            <span class="vs-hint" x-text="$store.agent0StudioStore.fullViewFit ? 'fit to screen' : 'actual pixels (drag or scroll to pan)'"></span>
+          </div>
           <span style="flex:1"></span>
-          <span class="vs-hint" x-text="$store.agent0StudioStore.fullViewFit ? 'fit to screen' : 'actual pixels (drag or scroll to pan)'"></span>
-          <button class="vs-btn" :class="!$store.agent0StudioStore.fullViewFit && 'vs-btn-primary'"
-                  @click="$store.agent0StudioStore.toggleFullViewFit()"
-                  x-text="$store.agent0StudioStore.fullViewFit ? '1:1' : 'Fit'"
-                  title="Toggle between fit-to-screen and actual pixels"></button>
-          <button class="vs-btn" @click="$store.agent0StudioStore.copyCanvasImage()"
-                  title="Copy the image to your clipboard so you can paste it into a post">Copy image</button>
-          <button class="vs-btn" @click="$store.agent0StudioStore.closeFullView()">Close</button>
+          <div class="vs-fv-actions">
+            <button class="vs-btn vs-canvas-trash"
+                    :class="$store.agent0StudioStore.canvasDeleteArmed && 'vs-canvas-trash-armed'"
+                    :disabled="!$store.agent0StudioStore.image || $store.agent0StudioStore.libraryBusy"
+                    :title="$store.agent0StudioStore.canvasTrashTitle"
+                    @click="$store.agent0StudioStore.fullViewTrash()"
+                    aria-label="Move this image to the trash">
+              <svg class="vs-trash-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false">
+                <path fill="currentColor" d="M9.5 3.5h5a1 1 0 0 1 1 1V5.5h4v1.8H4.5V5.5h4V4.5a1 1 0 0 1 1-1Zm-3 4.9h11l-.85 11.1a1.8 1.8 0 0 1-1.8 1.65H8.15a1.8 1.8 0 0 1-1.8-1.65L5.5 8.4Zm3.1 1.9v8.9h1.6v-8.9H9.6Zm3.2 0v8.9h1.6v-8.9h-1.6Z"/>
+              </svg>
+            </button>
+            <button class="vs-btn" @click="$store.agent0StudioStore.fullViewTools()" title="Open the tools panel">Tools</button>
+            <button class="vs-btn" @click="$store.agent0StudioStore.undo()" :disabled="!$store.agent0StudioStore.canUndo" title="Undo">↶</button>
+            <button class="vs-btn" @click="$store.agent0StudioStore.redo()" :disabled="!$store.agent0StudioStore.canRedo" title="Redo">↷</button>
+            <button class="vs-btn" @click="$store.agent0StudioStore.fullViewCompare()"
+                    :disabled="!$store.agent0StudioStore.image && $store.agent0StudioStore.compareChoices.length < 2"
+                    :class="$store.agent0StudioStore.compareMode && 'vs-btn-primary'"
+                    title="Compare two images: opens a bar where you pick the BEFORE and the AFTER">A/B</button>
+            <button class="vs-btn vs-fav-canvas"
+                    :disabled="!$store.agent0StudioStore.imageAssetId"
+                    :class="$store.agent0StudioStore.canvasFavorite && 'is-fav'"
+                    :title="$store.agent0StudioStore.imageAssetId ? ($store.agent0StudioStore.canvasFavorite ? 'Remove from favourites' : 'Mark as favourite') : 'Open a library image to favourite it'"
+                    @click="$store.agent0StudioStore.toggleCanvasFavorite()"
+                    x-text="$store.agent0StudioStore.canvasFavorite ? '★' : '☆'"></button>
+            <button class="vs-btn" @click="$store.agent0StudioStore.fullViewShowInfo()"
+                    :disabled="!$store.agent0StudioStore.currentAsset" title="Details about this image">Info</button>
+            <button class="vs-btn" @click="$store.agent0StudioStore.copyCanvasImage()"
+                    :disabled="!$store.agent0StudioStore.image"
+                    title="Copy the image to your clipboard so you can paste it straight into a post (X, Discord, a doc)">Copy image</button>
+            <div class="vs-dl-wrap">
+              <button class="vs-btn vs-dl-btn"
+                      :class="$store.agent0StudioStore.canvasDownloadOpen && 'vs-btn-primary'"
+                      :disabled="!$store.agent0StudioStore.image"
+                      @click.stop="$store.agent0StudioStore.toggleCanvasDownload($event)"
+                      title="Download this image">Download
+                <span aria-hidden="true" x-text="$store.agent0StudioStore.canvasDownloadOpen ? '▴' : '▾'"></span>
+              </button>
+              <template x-teleport="body">
+                <div class="vs-dl-menu vs-dl-menu-fixed" x-show="$store.agent0StudioStore.canvasDownloadOpen"
+                     :style="$store.agent0StudioStore.canvasDownloadStyle"
+                     @click.outside="$store.agent0StudioStore.canvasDownloadOpen=false" style="display:none">
+                  <template x-for="p in $store.agent0StudioStore.canvasDownloadPresets" :key="p.value">
+                    <button type="button" class="vs-starter-row"
+                            @click="$store.agent0StudioStore.exportAssetPreset(null, p.value)"
+                            :title="p.hint" x-text="p.label"></button>
+                  </template>
+                </div>
+              </template>
+            </div>
+            <button class="vs-btn" @click="$store.agent0StudioStore.closeFullView()">Close</button>
+          </div>
+        </div>
+        <div class="vs-fv-meta" x-show="$store.agent0StudioStore.canvasPrompt || $store.agent0StudioStore.canvasChips.length" style="display:none">
+          <template x-if="$store.agent0StudioStore.canvasPrompt">
+            <div class="vs-canvas-prompt-row">
+              <span class="vs-label" style="margin:0">Prompt</span>
+              <span class="vs-canvas-prompt" x-text="$store.agent0StudioStore.canvasPrompt"
+                    :title="$store.agent0StudioStore.canvasPrompt"></span>
+              <button class="vs-btn vs-copy-btn" @click="$store.agent0StudioStore.copyCanvasPrompt()"
+                      title="Copy the prompt to the clipboard">Copy</button>
+            </div>
+          </template>
+          <div class="vs-canvas-chips">
+            <template x-for="chip in $store.agent0StudioStore.canvasChips" :key="chip.label">
+              <span class="vs-badge vs-meta-chip" :title="chip.title" x-text="chip.label"></span>
+            </template>
+          </div>
         </div>
         <div class="vs-fullview-scroll" :class="[$store.agent0StudioStore.fullViewFit ? 'fit' : 'actual', ($store.agent0StudioStore.panning && 'vs-panning')]"
-             @pointerdown="!$store.agent0StudioStore.fullViewFit && $store.agent0StudioStore.startCanvasPan($event)"
+             @pointerdown="$store.agent0StudioStore.fullViewFit ? $store.agent0StudioStore.startFullViewPan($event) : $store.agent0StudioStore.startCanvasPan($event)"
              @click.self="$store.agent0StudioStore.closeFullViewBg()">
-          <img :src="$store.agent0StudioStore.image" alt="full size preview">
+          <img :src="$store.agent0StudioStore.image" alt="full size preview"
+               :style="$store.agent0StudioStore.fullViewFit ? `transform:translate(${$store.agent0StudioStore.fullViewPan.x}px,${$store.agent0StudioStore.fullViewPan.y}px) scale(${$store.agent0StudioStore.fullViewScale});transform-origin:center center;cursor:${$store.agent0StudioStore.fullViewScale > 1 ? 'grab' : 'default'}` : ''">
         </div>
       </div>
 

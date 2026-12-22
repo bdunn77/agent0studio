@@ -39,7 +39,7 @@ plugin's own `data/` directory and are removed with the plugin.
 | Text on image | 28 bundled fonts (plus a system fallback), size, colour, outline, left/centre/right alignment, multi-line, dragged into place on the canvas |
 | Library | Persistent on-disk library with thumbnails, search, sort, favourites, projects (collections with subprojects), trash with restore, duplicate cleanup, contact sheet, image details with provenance, paste an image from the clipboard (Ctrl+V), upload images from disk with the Upload button beside Paste image. **Expand library** fills the studio window with the Media grid or Timeline, larger thumbnails and a floating tools strip (select, favourite, compare, sheet, download, file into project, trash) that stays pinned while browsing; click an image to view it full size, Esc to shrink back |
 | Canvas | Two-press trash button for the image on the canvas (moves it to the trash and clears every view in one step), favourite toggle, upload, info, copy |
-| Viewing | Zoom 25%–1600%, 1:1, full-size fit-to-screen viewer, before/after (A/B) comparison picked by thumbnail, arrow-key navigation, timeline |
+| Viewing | Zoom 25%–1600%, 1:1, full-size viewer with ←/→ sequence navigation, zoom, trash, Tools, undo/redo, A/B, favourite, Info, Copy, Download and the prompt + metadata rows, before/after (A/B) comparison picked by thumbnail, arrow-key navigation, timeline |
 | Export | Presets for web / Instagram / print / transparent / original; the PNG presets embed the prompt, model and seed as PNG text metadata |
 
 Keyboard shortcuts: Ctrl/Cmd+Enter generate, Ctrl/Cmd+Z undo (Shift+Z redo), Ctrl/Cmd+F focus
@@ -192,6 +192,13 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 - The 28 fonts bundled under `fonts/` are Google Fonts under their original licences (see `fonts/NOTICE.md`).
 
 ## Changelog
+
+### 1.47.0 - full size viewer: arrow navigation and the image action strip
+
+- The full-size viewer opened from the expanded library now has **← / →** buttons with a **n / total** counter, so you step through every image of the sequence without leaving the enlarged view (Arrow keys still work too; the sequence follows the library grid while it is expanded).
+- The viewer bar carries the canvas action strip: zoom **− / % / +** and **1:1 / Fit**, the two-press red **trash** (deletes the image and moves on to the next one), **Tools**, **undo / redo**, **A/B** (closes the viewer and opens compare), **★ favourite**, **Info** (the details panel now sits above the viewer), **Copy image**, **Download ▾** and **Close**.
+- Under the toolbar the same **PROMPT row with Copy** and the metadata chips (model, size, cost, format, file size, operation, date) are shown, so the prompt and details are readable without opening Info. **Upload** and **Full size** are deliberately left out: you are already viewing full size and the library has its own Upload.
+- Zooming in fit mode drags to pan; zoom resets to 100% on open and on every image change.
 
 ### 1.46.4 - faster library loading
 
