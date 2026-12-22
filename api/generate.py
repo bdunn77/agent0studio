@@ -187,7 +187,7 @@ class Generate(ApiHandler):
         # Every step here blocks (gateway HTTP calls, file writes). Running it
         # on the event loop serialised the pool's workers behind one another
         # and stalled every other request while a run was in flight - the same
-        # bug that was fixed in the chat handler.
+        # bug that was fixed in the vision chat handler that has since been removed.
         return await asyncio.to_thread(self._process_blocking, input)
 
     def _process_blocking(self, input: dict) -> dict | Response:

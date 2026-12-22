@@ -37,7 +37,6 @@ plugin's own `data/` directory and are removed with the plugin.
 | AI edit | Image editing models (`type=inpaint`, 40 models) via `/v1/image/edit`, whole-image, **mask** (only the painted area is reworked) or **doodle** (a coloured sketch drawn over the picture — say what each colour becomes), up to each model's `maxInputImages` references, stroke undo, softness and colour-match blending; models the gateway refuses are flagged unavailable |
 | Other edits | Rotate, flip horizontal/vertical, flatten transparency |
 | Text on image | 28 bundled fonts (plus a system fallback), size, colour, outline, left/centre/right alignment, multi-line, dragged into place on the canvas |
-| Chat | Vision chat about the current image; simple edits (adjust / remove background / upscale) are executed and returned as a picture, and "create an image of …" generates one inline |
 | Library | Persistent on-disk library with thumbnails, search, sort, favourites, projects (collections with subprojects), trash with restore, duplicate cleanup, contact sheet, image details with provenance, paste an image from the clipboard (Ctrl+V), upload images from disk with the Upload button beside Paste image |
 | Canvas | Two-press trash button for the image on the canvas (moves it to the trash and clears every view in one step), favourite toggle, upload, info, copy |
 | Viewing | Zoom 25%–1600%, 1:1, full-size fit-to-screen viewer, before/after (A/B) comparison picked by thumbnail, arrow-key navigation, timeline |
@@ -48,13 +47,13 @@ search, Ctrl/Cmd+S export original, Esc closes the topmost overlay, Left/Right s
 
 ## How images are made and edited
 
-The Agent Zero gateway exposes three things this plugin uses:
+The Agent Zero gateway exposes two image endpoints plus the chat-completions endpoint this plugin uses for prompt tools:
 
 - `POST /v1/image/generate` — text-to-image generation.
 - `POST /v1/image/edit` — AI image editing with the `type=inpaint` edit models (40 of them,
 e.g. `flux-3-1-image-fast-edit` from $0.02, `nano-banana-2-edit`, `gpt-image-2-6-*`, `qwen-image-3-*`).
   The answer is the edited image bytes, not JSON.
-- `POST /v1/chat/completions` — chat and vision chat.
+- `POST /v1/chat/completions` — a vision-capable text model powers Enhance prompt, Expand prompt, From image and AI invents.
 
 Everything else — removing a background, upscaling, adjusting, cropping, rotating, adding
 text — runs **locally in Python** inside the plugin (`helpers/image_engine.py` with PIL and
@@ -90,7 +89,7 @@ parameters`), the run falls back to the single-image edit with the first picture
 `data/model_status.json` and marked **unavailable** in the pickers (disabled) for 12 hours, so
 you don't pick it and wait for the same failure.
 
-**Model catalogue.** The catalogue (image, edit, upscale, vision chat) is loaded live from
+**Model catalogue.** The catalogue (image, edit, upscale) is loaded live from
 `GET /v1/models` with every model's real constraints, and re-fetched every 10 minutes (and on
 tab focus, or with the **↻** button) so newly released models show up without a reload. When
 a new model appears a notice names it.
@@ -135,7 +134,7 @@ those models automatically.
 |---|---|
 | `api_base` | Agent Zero API base (default `https://llm.agent-zero.ai/v1`) |
 | `default_model` | Image model used when none is chosen |
-| `chat_model` | Vision chat default (any vision-capable text model can be picked in the UI) |
+| `chat_model` | Vision-capable text model used by the prompt tools (Enhance, Expand, From image, AI invents) |
 | `request_timeout` | Seconds per API request |
 | `library_limit` | Maximum live images kept; the oldest (never a reference with live children) are moved to the trash when exceeded |
 | `max_style_references` | Maximum attached style references |
@@ -157,10 +156,9 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 | Path | Role |
 |---|---|
 | `hooks.py` | install / update / uninstall lifecycle: directories and dependency install |
-| `api/` | thin handlers: `models`, `generate`, `edit`, `prompt`, `chat`, `library`, `media`, `asset_info`, `fontfile` |
-| `helpers/chat_actions.py`, `chat_exec.py`, `chat_media.py`, `chat_plan.py` | vision chat: action parsing, in-chat edit execution, image encoding for the model, reply planning |
+| `api/` | thin handlers: `models`, `generate`, `edit`, `prompt`, `library`, `media`, `asset_info`, `fontfile` |
 | `default_config.yaml` | plugin defaults merged under the user settings saved by `webui/config.html` |
-| `helpers/a0_client.py` | the only network surface: models catalogue (image + inpaint/edit), image generation, image edit, chat |
+| `helpers/a0_client.py` | the only network surface: models catalogue (image + inpaint/edit), image generation, image edit, chat-completions |
 | `helpers/image_engine.py` | local image operations with PIL + numpy |
 | `helpers/segmentation.py` | AI background removal via rembg / ONNX (optional) |
 | `helpers/studio.py` | config, API key resolution, library index and storage |
@@ -172,7 +170,7 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 
 ## Limitations
 
-- The gateway routes text-to-image, single-image edit (`/v1/image/edit`) and chat. It does
+- The gateway routes text-to-image, single-image edit (`/v1/image/edit`) and chat-completions. It does
   not price `/image/multi-edit` (multi-image edits fall back to the first image with a note)
   and does not proxy `/image/upscale` (the key's upscale models are offered in the picker,
   but the call 404s and upscale falls back to the local engine with a notice). No video or audio.
@@ -180,8 +178,6 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
   (crop + composite, or coloured sketch over the picture).
 - Some editing models intermittently answer `pricing unavailable` upstream; they are flagged
   unavailable for 12 hours after a refusal.
-- Vision chat reads a downscaled copy of the canvas (768 px WebP), so very fine detail may
-  not be noticed by the chat model.
 - AI background removal needs `rembg` + `onnxruntime` in the framework runtime; without them
   background removal uses flood fill, which only works well on plain backgrounds.
 - Seeds are sent and stored, but the gateway does not guarantee identical output for the
@@ -196,6 +192,12 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 - The 28 fonts bundled under `fonts/` are Google Fonts under their original licences (see `fonts/NOTICE.md`).
 
 ## Changelog
+
+### 1.44.0 — image-first release (tabs removed)
+
+- Removed the **Chat** tab and the disabled **Video** and **Audio** tab buttons. The studio is now a single image-first view with no tab strip; the top bar keeps the busy indicator, running jobs and canvas size badge.
+- Removed the chat backend and its helpers (`api/chat.py`, `helpers/chat_actions.py`, `chat_exec.py`, `chat_media.py`, `chat_plan.py`) together with the chat state, chat selector and chat CSS in the UI, and the vision-chat model list from `api/models.py`.
+- The vision-capable text model setting (`chat_model`) is kept: it still powers Enhance prompt, Expand prompt, From image and AI invents.
 
 ### 1.43.5 — uploads filed in the library and timeline
 

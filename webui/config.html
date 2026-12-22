@@ -13,7 +13,7 @@
         <div class="field">
           <div class="field-label">
             <div class="field-title">API base</div>
-            <div class="field-description">Agent Zero API endpoint used for generation, editing and chat.</div>
+            <div class="field-description">Agent Zero API endpoint used for generation, editing and prompt tools.</div>
           </div>
           <div class="field-control">
             <input type="text" x-model="config.api_base" placeholder="https://llm.agent-zero.ai/v1" autocomplete="off">
@@ -32,8 +32,8 @@
 
         <div class="field">
           <div class="field-label">
-            <div class="field-title">Default chat model</div>
-            <div class="field-description">Vision chat model used when none is picked in the UI.</div>
+            <div class="field-title">Default text model (prompt tools)</div>
+            <div class="field-description">Vision-capable text model used by Enhance, Expand, From image and AI invents.</div>
           </div>
           <div class="field-control">
             <input type="text" x-model="config.chat_model" placeholder="gemini-3-5-flash-lite" autocomplete="off">

@@ -1,8 +1,8 @@
 <html>
 <head>
   <title>A0 Studio</title>
-  <link rel="stylesheet" href="/plugins/agent0studio/webui/studio.css?v=1797901900">
-  <script type="module" src="/plugins/agent0studio/webui/studio-store-v85.js?v=1797901900"></script>
+  <link rel="stylesheet" href="/plugins/agent0studio/webui/studio.css?v=1797912000">
+  <script type="module" src="/plugins/agent0studio/webui/studio-store-v85.js?v=1797912000"></script>
 </head>
 <body>
 <div x-data>
@@ -13,10 +13,7 @@
 
       <!-- top bar -->
       <div class="vs-top">
-        <button class="vs-tab" :class="$store.agent0StudioStore.tab==='image' && 'active'" @click="$store.agent0StudioStore.tab='image'">Image</button>
-        <button class="vs-tab" disabled title="Video is not available on the Agent Zero API key">Video</button>
-        <button class="vs-tab" disabled title="Audio is not available on the Agent Zero API key">Audio</button>
-        <button class="vs-tab" :class="$store.agent0StudioStore.tab==='chat' && 'active'" @click="$store.agent0StudioStore.tab='chat'">Chat</button>
+        <span class="vs-brand">Studio</span>
         <span style="flex:1"></span>
         <template x-if="$store.agent0StudioStore.busy">
           <div class="vs-busy"><div class="vs-spin"></div><span x-text="$store.agent0StudioStore.jobsLabel"></span></div>
@@ -37,8 +34,8 @@
         <span class="vs-badge" x-text="($store.agent0StudioStore.imageWidth||0)+' x '+($store.agent0StudioStore.imageHeight||0)" x-show="$store.agent0StudioStore.image"></span>
       </div>
 
-      <!-- IMAGE TAB -->
-      <div class="vs-body" x-show="$store.agent0StudioStore.tab==='image'">
+      <!-- studio body: one view, no tabs -->
+      <div class="vs-body">
         <!-- left controls -->
         <div class="vs-panel">
           <div class="vs-card vs-prompt-card">
@@ -75,7 +72,7 @@
                         title="Keep the subject, change one thing about how it is made or lit">✦ Remix</button>
                 <button class="vs-btn" @click="$store.agent0StudioStore.surpriseMe('ai')"
                         :disabled="$store.agent0StudioStore.surpriseBusy"
-                        title="One idea written by the chat model - slower, small chat cost, more coherent than recombination">✦ AI invents</button>
+                        title="One idea written by the vision model - slower, small text-model cost, more coherent than recombination">✦ AI invents</button>
                 <select class="vs-select" style="width:auto" x-model="$store.agent0StudioStore.surpriseTheme"
                         title="Narrow the surprise to a theme">
                   <option value="">Any theme</option>
@@ -88,7 +85,7 @@
               </div>
               <div class="vs-hint" style="margin-top:.2rem">
                 <strong>Surprise</strong> recombines prompt parts on your machine - instant and free
-                (&plusmn;3.1 billion combinations). <strong>AI invents</strong> asks the chat model for one
+                (&plusmn;3.1 billion combinations). <strong>AI invents</strong> asks the vision model for one
                 original idea - slower, costs a fraction of a cent, and stays coherent.
                 <span x-show="$store.agent0StudioStore.lastSurpriseLabel"
                       x-text="' ' + $store.agent0StudioStore.lastSurpriseLabel"></span>
@@ -750,7 +747,9 @@
               </div>
             </template>
             <div x-show="$store.agent0StudioStore.image"><div class="vs-canvas-stack" :class="($store.agent0StudioStore.compareMode && $store.agent0StudioStore.compareReady) && 'vs-comparing'" :style="`transform:scale(${$store.agent0StudioStore.zoom});transform-origin:top center`">
-              <img :src="$store.agent0StudioStore.image" alt="canvas" loading="eager" decoding="async" draggable="false" :style="`filter:${$store.agent0StudioStore.adjustPreviewFilter}`" @load="(() => { const i=$event.target; $store.agent0StudioStore.imageWidth=i.naturalWidth||0; $store.agent0StudioStore.imageHeight=i.naturalHeight||0; $store.agent0StudioStore.syncMaskCanvas(); })()">
+              <img :src="$store.agent0StudioStore.image" alt="canvas" loading="eager" decoding="async" draggable="false" @load="(() => { const i=$event.target; $store.agent0StudioStore.imageWidth=i.naturalWidth||0; $store.agent0StudioStore.imageHeight=i.naturalHeight||0; $store.agent0StudioStore.syncMaskCanvas(); $store.agent0StudioStore.invalidateAdjustPreview(); })()">
+              <!-- adjust preview: pixel-exact mirror of helpers/image_engine.adjust(), see adjust-pipeline.js -->
+              <canvas class="vs-adjust-preview" x-effect="$store.agent0StudioStore.scheduleAdjustPreview()" x-init="$store.agent0StudioStore.bindAdjustPreviewCanvas($el)"></canvas>
               <!-- paint mask for AI edit: painted alpha = the area the edit model may change -->
               <canvas id="vs-mask-canvas" class="vs-mask" :class="$store.agent0StudioStore.paintMode==='doodle' && 'vs-doodle'" x-show="$store.agent0StudioStore.maskOn"
                       @pointerdown="$store.agent0StudioStore.maskDown($event)"
@@ -1204,7 +1203,7 @@
                 <button class="vs-btn" @click="$store.agent0StudioStore.restoreAdjustBase()"
                         :disabled="$store.agent0StudioStore.busy">Restore original</button>
               </div>
-              <div class="vs-hint">Sliders always apply to the original image, so moving one back to its default restores those pixels exactly. The canvas previews brightness, contrast, saturation and blur live; sharpness and warmth apply on commit.</div>
+              <div class="vs-hint">Sliders always apply to the original image, so moving one back to its default restores those pixels exactly. The canvas preview runs the same pixel pipeline as the commit (brightness, contrast, saturation, sharpness, blur, warmth), so what you see is what gets saved.</div>
             </div>
             <hr style="border-color:#ffffff1a;margin:.2rem 0">
             <div class="vs-row">
@@ -1341,186 +1340,6 @@
         </div>
         </div>
 
-      <!-- CHAT TAB -->
-      <div class="vs-chat" x-show="$store.agent0StudioStore.tab==='chat'">
-        <div class="vs-card" style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap">
-          <span class="vs-hint">Talking to</span>
-          <input class="vs-input" type="search" placeholder="Search"
-                 style="width:9rem;flex:0 1 9rem"
-                 x-model="$store.agent0StudioStore.chatModelQuery"
-                 title="Filter by model name or id">
-          <select class="vs-select" style="width:auto;max-width:340px"
-                  x-model="$store.agent0StudioStore.chatModel"
-                  @change="$store.agent0StudioStore.noteChatModel($store.agent0StudioStore.chatModel)"
-                  :title="$store.agent0StudioStore.selectedChatModelLabel">
-            <template x-for="m in $store.agent0StudioStore.chatModelOptions" :key="m.id">
-              <option :value="m.id" x-text="$store.agent0StudioStore.chatModelLabel(m)"></option>
-            </template>
-          </select>
-          <!-- Favourite the model in use, so the pinned ones rise to the top of
-               the favourite sort without needing a second list to manage. -->
-          <button class="vs-btn" style="padding:.25rem .45rem;line-height:1"
-                  :title="$store.agent0StudioStore.chatModelFavorites.includes($store.agent0StudioStore.chatModel) ? 'Remove from favourites' : 'Add to favourites'"
-                  :style="$store.agent0StudioStore.chatModelFavorites.includes($store.agent0StudioStore.chatModel) ? 'color:#ffd54a' : ''"
-                  @click="$store.agent0StudioStore.toggleChatModelFavorite($store.agent0StudioStore.chatModel)"
-                  x-text="$store.agent0StudioStore.chatModelFavorites.includes($store.agent0StudioStore.chatModel) ? '\u2605' : '\u2606'"></button>
-          <span class="vs-hint" x-text="'('+$store.agent0StudioStore.chatModelVisibleCount+' of '+$store.agent0StudioStore.chatModels.length+' vision models)'"></span>
-          <select class="vs-select" style="width:auto"
-                  :value="$store.agent0StudioStore.chatModelFilter"
-                  @change="$store.agent0StudioStore.setChatModelFilter($event.target.value)"
-                  title="Show only a subset of models">
-            <option value="all">All models</option>
-            <option value="favorites">Favourites</option>
-            <option value="recent">Recently used</option>
-            <option value="free">Free input</option>
-            <option value="cheap">Cheap input (≤ $1/M)</option>
-            <option value="context">Long context (≥ 100k)</option>
-            <option value="reasoning">Reasoning</option>
-            <option value="audio">Audio input</option>
-            <option value="uncensored">Uncensored</option>
-          </select>
-          <select class="vs-select" style="width:auto"
-                  :value="$store.agent0StudioStore.chatModelSort"
-                  @change="$store.agent0StudioStore.setChatModelSortOrder($event.target.value)"
-                  title="Order the list">
-            <option value="price-asc">Cheapest input first</option>
-            <option value="price-desc">Most expensive first</option>
-            <option value="output-asc">Cheapest output first</option>
-            <option value="context">Largest context first</option>
-            <option value="recent">Recently used first</option>
-            <option value="favorite">Favourites first</option>
-            <option value="name">Name (A\u2013Z)</option>
-          </select>
-          <label class="vs-row" style="gap:.3rem;font-size:.76rem"><input type="checkbox" x-model="$store.agent0StudioStore.chatAttach"> Send current image</label>
-          <span style="flex:1"></span>
-          <button class="vs-btn" @click="$store.agent0StudioStore.clearChat()">Clear chat</button>
-        </div>
-        <!-- Conversation on the left, the picture being talked about on the
-             right, so the assistant can be used without leaving the tab. -->
-        <div class="vs-chat-grid">
-        <div class="vs-chat-main">
-        <div class="vs-chat-log">
-          <template x-if="!$store.agent0StudioStore.chatMessages.length">
-            <div class="vs-empty">
-              Ask about the image on the canvas, or ask for pictures to be made.<br>
-              e.g. &ldquo;make 5 house blueprint images for a b roll&rdquo; or
-              &ldquo;make a cyberpunk street with 10 different models&rdquo;.
-            </div>
-          </template>
-          <template x-for="(msg,i) in $store.agent0StudioStore.chatMessages" :key="i">
-            <div>
-              <div class="vs-msg" :class="msg.role" x-text="msg.content"></div>
-              <template x-if="msg.image || (msg.images && msg.images.length)">
-                <div style="display:flex;gap:.4rem;flex-wrap:wrap;margin-top:.4rem">
-                  <template x-for="(src,ii) in (msg.images && msg.images.length ? msg.images : [msg.image])" :key="ii">
-                    <div style="display:flex;flex-direction:column;gap:.15rem;max-width:220px">
-                      <img :src="src" alt="edited result"
-                           style="display:block;max-width:220px;border-radius:.4rem;border:1px solid var(--color-border,#3333);cursor:pointer"
-                           @click="$store.agent0StudioStore.openChatImage(msg, src)"
-                           title="Click to open on the canvas">
-                      <template x-if="msg.imageItems && msg.imageItems[ii] && msg.imageItems[ii].model">
-                        <span class="vs-hint" style="font-size:.68rem;text-align:center"
-                              x-text="$store.agent0StudioStore.modelLabel(msg.imageItems[ii].model)"></span>
-                      </template>
-                    </div>
-                  </template>
-                </div>
-              </template>
-              <template x-if="msg.role==='assistant' && msg.clarify && msg.clarify.options && msg.clarify.options.length">
-                <div class="vs-row" style="margin-top:.35rem;flex-wrap:wrap;gap:.35rem">
-                  <template x-for="(opt,oi) in msg.clarify.options" :key="oi">
-                    <button class="vs-btn vs-btn-primary vs-clarify-opt"
-                            :disabled="$store.agent0StudioStore.busy"
-                            :title="opt.value"
-                            @click="$store.agent0StudioStore.answerClarify(msg, opt)">
-                      <span x-text="opt.label"></span>
-                      <span class="vs-hint" style="margin-left:.35rem" x-show="opt.detail" x-text="opt.detail"></span>
-                    </button>
-                  </template>
-                </div>
-              </template>
-              <template x-if="msg.role==='assistant' && msg.suggestions && msg.suggestions.length">
-                <div class="vs-row" style="margin-top:.35rem;flex-wrap:wrap;gap:.3rem">
-                  <template x-for="(sug,si) in msg.suggestions" :key="si">
-                    <button class="vs-btn vs-suggestion"
-                            :disabled="$store.agent0StudioStore.busy"
-                            @click="$store.agent0StudioStore.askSuggestion(msg, sug)"
-                            x-text="sug"></button>
-                  </template>
-                </div>
-              </template>
-              <template x-if="msg.role==='assistant' && msg.action">
-                <div class="vs-row" style="margin-top:.3rem">
-                  <button class="vs-btn vs-btn-primary"
-                          :disabled="$store.agent0StudioStore.busy"
-                          @click="$store.agent0StudioStore.applyChatAction(msg)"
-                          x-text="'Apply: ' + $store.agent0StudioStore.chatActionLabel(msg)"></button>
-                </div>
-              </template>
-            </div>
-          </template>
-          <template x-if="$store.agent0StudioStore.chatPending">
-            <div class="vs-msg assistant" style="display:flex;gap:.5rem;align-items:center">
-              <div class="vs-spin"></div>
-              <span x-text="$store.agent0StudioStore.busyLabel || 'Thinking…'"></span>
-              <span class="vs-hint vs-chat-elapsed" x-show="$store.agent0StudioStore.chatElapsedSec > 0"
-                    x-text="$store.agent0StudioStore.chatElapsedSec + 's'"></span>
-            </div>
-          </template>
-        </div>
-        <div class="vs-row vs-composer">
-          <textarea class="vs-prompt vs-chat-input" x-model="$store.agent0StudioStore.chatInput"
-                    placeholder="e.g. make 5 house blueprint images for a b roll · or ask what to fix on this image"
-                    @keydown.ctrl.enter="$store.agent0StudioStore.sendChat()"></textarea>
-          <button class="vs-btn vs-btn-primary vs-send-btn"
-                    :disabled="$store.agent0StudioStore.busy || !$store.agent0StudioStore.chatInput.trim()"
-                    @click="$store.agent0StudioStore.sendChat()"
-                    x-text="$store.agent0StudioStore.chatPending ? 'Thinking…' : 'Send'"></button>
-        </div>
-        </div>
-
-        <!-- the picture under discussion, kept visible while chatting -->
-        <div class="vs-chat-side">
-          <div class="vs-card" style="display:flex;flex-direction:column;gap:.4rem">
-            <div class="vs-row" style="align-items:center">
-              <label class="vs-label" style="margin:0">On the canvas</label>
-              <span style="flex:1"></span>
-              <span class="vs-hint" x-text="($store.agent0StudioStore.imageWidth||0)+' x '+($store.agent0StudioStore.imageHeight||0)" x-show="$store.agent0StudioStore.image"></span>
-              <button class="vs-btn" style="padding:.15rem .45rem;font-size:.72rem;line-height:1.2"
-                      x-show="$store.agent0StudioStore.image"
-                      @click="$store.agent0StudioStore.clearCanvas()"
-                      title="Remove the image from the canvas (the chat and library keep everything)">Clear</button>
-            </div>
-            <div class="vs-chat-preview">
-              <template x-if="$store.agent0StudioStore.image">
-                <img :src="$store.agent0StudioStore.image" alt="current image"
-                     @click="$store.agent0StudioStore.tab='image'" title="Open the Image tab">
-              </template>
-              <template x-if="!$store.agent0StudioStore.image">
-                <span class="vs-hint" style="padding:1rem;text-align:center">Nothing on the canvas yet. Ask for a picture and it will appear here.</span>
-              </template>
-            </div>
-          </div>
-          <div class="vs-card" x-show="$store.agent0StudioStore.lastBatch.length">
-            <div class="vs-row" style="align-items:center">
-              <span class="vs-label" style="margin:0" x-text="'Last batch ('+$store.agent0StudioStore.lastBatch.length+')'"></span>
-              <span style="flex:1"></span>
-              <button class="vs-btn" style="padding:.15rem .4rem;font-size:.72rem"
-                      @click="$store.agent0StudioStore.tab='image'">Open library</button>
-            </div>
-            <div class="vs-chat-batch">
-              <template x-for="(b,bi) in $store.agent0StudioStore.lastBatch" :key="bi">
-                <img :src="$store.agent0StudioStore.thumbSrc(b)" :alt="'variant '+(bi+1)"
-                     loading="lazy" decoding="async"
-                     @click="$store.agent0StudioStore.setImage(b.url, null)"
-                     :title="'Load variant '+(bi+1)+' on the canvas'">
-              </template>
-            </div>
-          </div>
-        </div>
-        </div>
-      </div>
-
       <!-- full size viewer -->
       <!-- side-by-side comparison of two library images -->
       <div class="vs-compare-view" x-show="$store.agent0StudioStore.compareOpen" style="display:none">
@@ -1617,7 +1436,6 @@
           </template>
         </div>
       </div>
-
 
     </div>
   </template>

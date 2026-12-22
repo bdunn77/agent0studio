@@ -193,7 +193,7 @@ class Edit(ApiHandler):
     async def process(self, input: dict, request: Request) -> dict | Response:
         # The AI edit path makes a blocking HTTP call of 5-30 s; running it on
         # the event loop stalled every other request meanwhile (the same fix
-        # already applied to generate.py and chat.py).
+        # already applied to generate.py).
         return await asyncio.to_thread(self._process_blocking, input)
 
     def _process_blocking(self, input: dict) -> dict | Response:

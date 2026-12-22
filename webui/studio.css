@@ -1,10 +1,8 @@
 .vs-root{display:flex;flex-direction:column;gap:.75rem;min-height:70vh}
+.vs-brand{font-size:.95rem;font-weight:600;letter-spacing:.01em;opacity:.9}
 .vs-top{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--color-border,#3333);padding-bottom:.6rem}
-.vs-tab{padding:.35rem .8rem;border-radius:.5rem;border:1px solid transparent;background:transparent;cursor:pointer;font-size:.85rem;color:inherit;opacity:.7}
-.vs-tab.active{background:var(--color-primary,#5b7cfa);color:#fff;opacity:1}
-.vs-tab:disabled{opacity:.35;cursor:not-allowed}
 .vs-body{display:grid;grid-template-columns:minmax(280px,340px) 1fr;gap:1rem;align-items:stretch}
-/* canvas + library sit under both control columns and hide with the tab */
+/* canvas + library sit under both control columns */
 .vs-workspace{grid-column:1/-1}
 @media(max-width:900px){.vs-body{grid-template-columns:1fr}}
 .vs-panel{display:flex;flex-direction:column;gap:.6rem}
@@ -27,39 +25,6 @@
 .vs-thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;min-height:100%;min-width:100%}
 .vs-thumb .vs-del{position:absolute;top:2px;right:2px;border:0;border-radius:.3rem;background:#000a;color:#fff;cursor:pointer;font-size:.7rem;padding:.1rem .3rem;opacity:0}
 .vs-thumb:hover .vs-del{opacity:1}
-/* Chat is the primary surface, so it gets a conversation column plus a
-   live image column instead of a single strip under the library. */
-.vs-chat{display:flex;flex-direction:column;gap:.6rem;flex:1 1 auto;min-height:min(72vh,700px)}
-.vs-chat-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,42%);gap:.9rem;align-items:start}
-@media(max-width:1000px){.vs-chat-grid{grid-template-columns:1fr}}
-.vs-chat-main{display:flex;flex-direction:column;gap:.5rem;min-width:0}
-.vs-chat-side{display:flex;flex-direction:column;gap:.55rem;min-width:0;position:sticky;top:.5rem}
-.vs-chat-preview{display:flex;align-items:center;justify-content:center;min-height:220px;max-height:46vh;overflow:hidden;border-radius:.5rem;border:1px solid var(--color-border,#3333);background:repeating-conic-gradient(#0002 0% 25%,#0000 0% 50%) 50%/18px 18px}
-.vs-chat-preview img{max-width:100%;max-height:46vh;object-fit:contain;display:block}
-.vs-chat-batch{display:grid;grid-template-columns:repeat(auto-fill,minmax(74px,1fr));gap:.35rem}
-.vs-chat-batch img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:.35rem;border:1px solid var(--color-border,#3333);cursor:pointer}
-.vs-chat-elapsed{font-variant-numeric:tabular-nums;opacity:.8}
-/* The composer grows into the tab's leftover height instead of leaving a
-   dead gap under Send. The grid stretches main to the side column's height and
-   the textarea takes all remaining room (inline min-height:56px was removed). */
-.vs-chat-grid{align-items:stretch;flex:1 1 auto;min-height:0;}
-.vs-chat-main{min-height:0;flex:1 1 auto}
-/* nowrap + width:auto are load-bearing: .vs-prompt is width:100% and the row is
-   flex-wrap:wrap, so the button wrapped onto its own line and the old
-   align-self:stretch turned it into a tall narrow bar. */
-/* The composer grows into the tab's leftover height AND the textarea fills it.
-   align-items:flex-end before kept the textarea at its 150px min-height, so
-   the grown row became dead space above the box. Now the textarea stretches
-   (align-items:stretch) and the Send button bottom-aligns itself. */
-.vs-chat .vs-composer{display:flex;flex-wrap:nowrap;gap:.45rem;align-items:stretch;flex:1 1 auto;min-height:clamp(160px,26vh,320px)}
-/* The textarea stretches to the composer box (align-self:stretch), so whatever
-   height the composer wins from the flex row is fully usable typing area. */
-.vs-chat .vs-composer .vs-chat-input{flex:1 1 auto;width:auto;min-width:0;height:auto;min-height:6rem;align-self:stretch;resize:vertical;line-height:1.4;box-sizing:border-box}
-.vs-chat .vs-composer .vs-send-btn{flex:0 0 auto;height:44px;min-height:0;padding:0 1.1rem;white-space:nowrap;align-self:flex-end}
-.vs-chat-log{flex:0 1 auto;min-height:3.2rem;max-height:50vh;overflow:auto;display:flex;flex-direction:column;gap:.5rem;padding-right:.25rem}
-.vs-msg{padding:.5rem .65rem;border-radius:.5rem;font-size:.85rem;white-space:pre-wrap;line-height:1.45}
-.vs-msg.user{background:var(--color-primary,#5b7cfa);color:#fff;align-self:flex-end;max-width:85%}
-.vs-msg.assistant{background:#ffffff12;border:1px solid var(--color-border,#3333);align-self:flex-start;max-width:92%}
 .vs-slider{display:grid;grid-template-columns:88px 1fr 42px;gap:.4rem;align-items:center;font-size:.78rem}
 /* ---- reference cards: image + remove + strength in one tile ---- */
 .vs-ref-card{position:relative;width:78px;display:flex;flex-direction:column;gap:.15rem}
@@ -387,8 +352,8 @@
 .vs-abbar .vs-label{font-size:.68rem}
 
 /* ---- modern polish: consistent motion, focus and depth ---- */
-.vs-btn,.vs-tab,.vs-thumb,.vs-ab-thumb,.vs-starter,.vs-saved-use{transition:background .15s ease,border-color .15s ease,box-shadow .15s ease,transform .08s ease}
-.vs-btn:focus-visible,.vs-tab:focus-visible,.vs-thumb:focus-visible,.vs-ab-thumb:focus-visible,
+.vs-btn,.vs-thumb,.vs-ab-thumb,.vs-starter,.vs-saved-use{transition:background .15s ease,border-color .15s ease,box-shadow .15s ease,transform .08s ease}
+.vs-btn:focus-visible,.vs-thumb:focus-visible,.vs-ab-thumb:focus-visible,
 .vs-select:focus-visible,.vs-input:focus-visible,.vs-prompt:focus-visible,.vs-starter:focus-visible,
 .vs-saved-use:focus-visible{outline:2px solid #799dff;outline-offset:2px}
 .vs-card{border-radius:.7rem;box-shadow:0 1px 2px rgba(0,0,0,.18)}
@@ -398,7 +363,7 @@
 .vs-canvas-wrap{border-radius:.7rem}
 .vs-grid{gap:.55rem}
 @media (prefers-reduced-motion: reduce){
-  .vs-btn,.vs-tab,.vs-thumb,.vs-ab-thumb,.vs-starter,.vs-saved-use{transition:none}
+  .vs-btn,.vs-thumb,.vs-ab-thumb,.vs-starter,.vs-saved-use{transition:none}
   .vs-thumb:hover,.vs-btn:not(:disabled):active{transform:none}
 }
 
@@ -517,7 +482,6 @@
   .vs-ab-thumb{min-height:64px}
   .vs-card{padding:.55rem}
   .vs-top{gap:.4rem}
-  .vs-tab{padding:.4rem .7rem;font-size:.9rem}
 
   /* modal shell height must follow iOS browser chrome */
   .modal-inner{max-height:calc(100dvh - 1.5rem) !important}
@@ -546,9 +510,6 @@
   .vs-thumb:hover{transform:none}
 }
 
-/* Agentic follow-up suggestions under an assistant reply. */
-.vs-suggestion{font-size:.74rem;padding:.2rem .55rem;border-radius:1rem;opacity:.9;text-align:left}
-.vs-suggestion:hover{opacity:1}
 .vs-canvas-stack canvas.vs-mask.vs-doodle{opacity:1}
 .vs-swatches{display:flex;flex-wrap:wrap;gap:.25rem;margin-bottom:.2rem}
 .vs-swatch{width:22px;height:22px;border-radius:50%;border:2px solid rgba(255,255,255,.25);cursor:pointer;padding:0}
@@ -561,3 +522,6 @@
 .vs-toolbar .vs-btn.vs-canvas-trash{color:#ff6b81;width:2.1rem;min-width:2.1rem;padding-left:0;padding-right:0;text-align:center;line-height:1;white-space:nowrap;overflow:hidden;transition:none}
 .vs-toolbar .vs-btn.vs-canvas-trash.vs-canvas-trash-armed,
 .vs-toolbar .vs-btn.vs-canvas-trash.vs-canvas-trash-armed:hover{background:#d8394e;color:#fff;border-color:#d8394e;font-weight:700;transition:none}
+
+/* adjust preview: pixel-exact canvas painted by adjust-pipeline.js; sits over the img */
+.vs-canvas-stack canvas.vs-adjust-preview{position:absolute;inset:0;width:100%;height:100%;max-width:none;max-height:none;display:none;pointer-events:none;z-index:4;border-radius:.35rem}

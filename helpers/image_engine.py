@@ -2,7 +2,7 @@
 
 Everything here runs in-process with PIL + numpy so that background removal,
 upscaling, adjustments, cropping and text work without any Venice edit endpoint
-(the Agent Zero gateway exposes text-to-image + chat only).
+(the Agent Zero gateway exposes text-to-image, image edit and chat-completions only).
 """
 
 from __future__ import annotations

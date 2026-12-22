@@ -1,5 +1,6 @@
 import { createStore } from "/js/AlpineStore.js";
 import { callJsonApi } from "/js/api.js";
+import { applyAdjustPixels } from "./adjust-pipeline.js";
 import {
   toastFrontendError,
   toastFrontendSuccess,
@@ -58,27 +59,14 @@ export const store = createStore("agent0StudioStore", {
   jobSeq: 0,
   genActive: 0,
   canvasSeq: 0,
-  tab: "image",
   panel: "media",
 
   // --------------------------------------------------------------- catalogue
   models: [],
   upscaleModels: [],
   fonts: [],
-  chatModels: [],
-  chatModelInfo: [],
   chatModel: "gemini-3-5-flash-lite",
-  // Chat selector view state. Purely local: which models the user starred,
-  // which ones they actually used, and how the list is currently ordered.
-  chatModelFavorites: [],
-  chatRecentModels: [],   // ids, most recent first
-  chatModelSort: "price-asc",
-  chatModelFilter: "all",
-  chatModelQuery: "",
-  chatModelSortChoices: ["price-asc", "price-desc", "output-asc", "name", "context", "recent", "favorite"],
-  chatModelFilterChoices: ["all", "favorites", "recent", "free", "cheap", "audio", "reasoning", "uncensored", "context"],
-  // Image model selector view state: same shape as the chat selector so both
-  // lists behave identically (favourites, recents, price, refs, newest).
+  // Image model selector view state (favourites, recents, price, refs, newest).
   modelFavorites: [],
   modelRecent: [],        // ids, most recent first
   modelSort: "favorite",
@@ -402,17 +390,6 @@ export const store = createStore("agent0StudioStore", {
     return !(item && Number(item.child_count || 0) > 0);
   },
 
-  // -------------------------------------------------------------------- chat
-  chatMessages: [],
-  chatInput: "",
-  chatAttach: true,
-  chatPending: false,
-  chatElapsedSec: 0,      // seconds since the current chat request started
-  // A four-image batch at 2K is two sequential gateway calls, and at 4K it is
-  // four; 90s fired while the render was still healthy and left a reply that
-  // arrived after the UI had already reported failure. A multi-model batch
-  // ("10 different models") is ten calls in a row, so the ceiling is higher.
-  chatTimeoutMs: 480000,
   lastBatch: [],
   lastFailures: [],     // models that failed in the most recent run
 
@@ -458,11 +435,6 @@ export const store = createStore("agent0StudioStore", {
         safeMode: this.safeMode,
         autoEnhance: this.autoEnhance,
         enhanceThreshold: this.enhanceThreshold,
-        chatModel: this.chatModel,
-        chatModelFavorites: this.chatModelFavorites,
-        chatRecentModels: this.chatRecentModels,
-        chatModelSort: this.chatModelSort,
-        chatModelFilter: this.chatModelFilter,
         modelFavorites: this.modelFavorites,
         modelRecent: this.modelRecent,
         modelSort: this.modelSort,
@@ -513,21 +485,6 @@ export const store = createStore("agent0StudioStore", {
     if (typeof saved.safeMode === "boolean") this.safeMode = saved.safeMode;
     if (typeof saved.autoEnhance === "boolean") this.autoEnhance = saved.autoEnhance;
     if (saved.enhanceThreshold) this.enhanceThreshold = Number(saved.enhanceThreshold) || 200;
-    if (saved.chatModel && (this.chatModels || []).includes(saved.chatModel)) {
-      this.chatModel = saved.chatModel;
-    }
-    if (Array.isArray(saved.chatModelFavorites)) {
-      this.chatModelFavorites = saved.chatModelFavorites.filter((id) => typeof id === "string");
-    }
-    if (Array.isArray(saved.chatRecentModels)) {
-      this.chatRecentModels = saved.chatRecentModels.filter((id) => typeof id === "string").slice(0, 12);
-    }
-    if (this.chatModelSortChoices.includes(saved.chatModelSort)) {
-      this.chatModelSort = saved.chatModelSort;
-    }
-    if (this.chatModelFilterChoices.includes(saved.chatModelFilter)) {
-      this.chatModelFilter = saved.chatModelFilter;
-    }
     if (Array.isArray(saved.modelFavorites)) {
       this.modelFavorites = saved.modelFavorites.filter((id) => typeof id === "string");
     }
@@ -571,8 +528,8 @@ export const store = createStore("agent0StudioStore", {
     await this.loadLibrary(1);
     this.ready = true;
     this._startCatalogTimer();
-    // Owner comes back to the tab: refresh if the catalogue is older than half
-    // the refresh window (covers long-open tabs and sleep/resume).
+    // Owner comes back to the studio: refresh if the catalogue is older than
+    // half the refresh window (covers long-open tabs and sleep/resume).
     if (!this._catalogVisBound && typeof document !== "undefined") {
       this._catalogVisBound = true;
       document.addEventListener("visibilitychange", () => {
@@ -836,7 +793,7 @@ export const store = createStore("agent0StudioStore", {
         }
         if (key === "enter") {
           // Text fields own their Ctrl+Enter (prompt textarea -> generate,
-          // chat textarea -> sendChat, inline inputs -> submit). Acting here
+          // inline inputs -> submit). Acting here
           // too made one keypress start two generations.
           const el = document.activeElement;
           const typing = el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
@@ -923,20 +880,11 @@ export const store = createStore("agent0StudioStore", {
     this.editExtras = (this.editExtras || []).filter((id) => this.editModels.some((m) => m.id === id));
     this.fonts = (data.fonts || []).filter((f) => f.available);
     this.ensureFontFaces();
-    this.chatModelInfo = (data.chat_models || []).filter((m) => !m.offline);
-    this.chatModels = this.chatModelInfo.map((m) => m.id);
-    // Favourites and recents are persisted by id, so a model that leaves the
-    // catalogue has to be dropped or the filters silently shrink over time.
-    this.chatModelFavorites = this.chatModelFavorites.filter((id) => this.chatModels.includes(id));
-    this.chatRecentModels = this.chatRecentModels.filter((id) => this.chatModels.includes(id));
     // Same pruning for the image selector: ids that left the catalogue would
     // otherwise keep a Favourites filter permanently empty.
     const imageIds = this.models.map((m) => m.id);
     this.modelFavorites = (this.modelFavorites || []).filter((id) => imageIds.includes(id));
     this.modelRecent = (this.modelRecent || []).filter((id) => imageIds.includes(id));
-    if (this.chatModels.length && !this.chatModels.includes(this.chatModel)) {
-      this.chatModel = this.chatModels[0];
-    }
     const defaults = data.defaults || {};
     if (defaults.chat_model) this.chatModel = defaults.chat_model;
     if (defaults.max_style_references) {
@@ -1622,6 +1570,7 @@ export const store = createStore("agent0StudioStore", {
     if (!meta || (meta.op !== "adjust" && meta.op !== "compare")) {
       this.adjustBase = dataUrl;
     }
+    this.invalidateAdjustPreview();
     const img = new Image();
     img.onload = () => {
       this.imageWidth = img.naturalWidth;
@@ -1647,10 +1596,8 @@ export const store = createStore("agent0StudioStore", {
     } catch (err) { /* ignore */ }
   },
 
-  // Empty the canvas without touching the conversation. Until now the only way
-  // to get rid of the picture was deleting the asset from the library, which
-  // also removed it for good. Clearing resets every piece of image state so
-  // the Image tab and the chat both see a genuinely empty canvas.
+  // Empty the canvas without touching the library. Clearing resets every
+  // piece of image state so the studio sees a genuinely empty canvas.
   clearCanvas() {
     if (!this.image) return;
     this.image = null;
@@ -2291,7 +2238,6 @@ export const store = createStore("agent0StudioStore", {
     this.adjustBase = item.url;
     this.resetAdjust();
     this.closeCompare();
-    this.tab = "image";
     this.syncBatchForAsset(item);
   },
 
@@ -2327,7 +2273,6 @@ export const store = createStore("agent0StudioStore", {
     if (seed !== undefined && seed !== null) { this.seed = Number(seed); okay.push("seed"); }
 
     this.closeInfo();
-    this.tab = "image";
     this._notify("success", okay.length ? `Restored: ${okay.join(", ")}` : "Prompt restored");
   },
 
@@ -2933,6 +2878,11 @@ export const store = createStore("agent0StudioStore", {
   resetAdjust() {
     this.brightness = 1; this.contrast = 1; this.saturation = 1;
     this.sharpness = 1; this.blur = 0; this.warmth = 0;
+    // A freshly loaded / restored image is its own baseline: the last committed
+    // adjustment no longer describes it, so the preview delta must be neutral
+    // too (a stale appliedAdjust previewed the new picture at the old ratio).
+    this.appliedAdjust = { ...ADJUST_NEUTRAL };
+    this.invalidateAdjustPreview();
   },
 
   restoreAdjustBase() {
@@ -2944,19 +2894,86 @@ export const store = createStore("agent0StudioStore", {
     this._notify("info", "Restored the original image");
   },
 
-  get adjustPreviewFilter() {
-    const done = this.appliedAdjust || ADJUST_NEUTRAL;
-    const ratio = (want, have) => (Number(want) || 1) / Math.max(1e-3, Number(have) || 1);
-    const b = ratio(this.brightness, done.brightness);
-    const c = ratio(this.contrast, done.contrast);
-    const sat = ratio(this.saturation, done.saturation);
-    const blur = Math.max(0, (Number(this.blur) || 0) - (Number(done.blur) || 0));
-    const parts = [];
-    if (Math.abs(b - 1) > 0.001) parts.push(`brightness(${b.toFixed(3)})`);
-    if (Math.abs(c - 1) > 0.001) parts.push(`contrast(${c.toFixed(3)})`);
-    if (Math.abs(sat - 1) > 0.001) parts.push(`saturate(${sat.toFixed(3)})`);
-    if (blur > 0.001) parts.push(`blur(${blur}px)`);
-    return parts.join(" ") || "none";
+  // ------------------------------------------------------- adjust preview
+  // The canvas preview runs the SAME pipeline the commit runs
+  // (helpers/image_engine.py :: adjust), mirrored in adjust-pipeline.js.
+  // A CSS `filter:` chain was used before and did not match: CSS contrast
+  // pivots at 127.5 while PIL pivots at the image mean luminance, CSS
+  // saturate uses the Rec.709 matrix while PIL blends against Rec.601 L, blur
+  // acted in display pixels instead of source pixels, and sharpness/warmth
+  // had no preview at all - so the committed picture looked different from
+  // what the sliders showed.
+  bindAdjustPreviewCanvas(el) {
+    this._previewCanvasEl = el;
+    this.scheduleAdjustPreview();
+  },
+
+  invalidateAdjustPreview() {
+    this._previewBase = null;
+    this.scheduleAdjustPreview();
+  },
+
+  scheduleAdjustPreview() {
+    // Read every reactive input so an Alpine x-effect re-fires on any change.
+    void this.brightness; void this.contrast; void this.saturation;
+    void this.sharpness; void this.blur; void this.warmth;
+    void this.appliedAdjust; void this.image; void this.adjustBase;
+    if (typeof requestAnimationFrame !== "function") return;
+    if (this._previewRaf) return;
+    this._previewRaf = requestAnimationFrame(() => {
+      this._previewRaf = null;
+      this.renderAdjustPreview();
+    });
+  },
+
+  _loadPreviewBase() {
+    // Sliders are absolute against adjustBase (the untouched source), so the
+    // preview is always computed from that baseline - never from the already
+    // committed (adjusted) canvas picture.
+    const src = this.adjustBase || this.image;
+    if (!src) return Promise.resolve(null);
+    if (this._previewBase && this._previewBase.src === src) return Promise.resolve(this._previewBase.img);
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => { this._previewBase = { src, img }; resolve(img); };
+      img.onerror = () => resolve(null);
+      img.src = src;
+    });
+  },
+
+  async renderAdjustPreview() {
+    const canvas = this._previewCanvasEl || document.querySelector("canvas.vs-adjust-preview");
+    if (!canvas) return;
+    if (this.adjustIsDefault || !this.image) { canvas.style.display = "none"; return; }
+    const seq = (this._previewSeq = (this._previewSeq || 0) + 1);
+    const img = await this._loadPreviewBase();
+    if (!img || !img.naturalWidth) return;
+    if (seq !== this._previewSeq) return;
+    const values = {
+      brightness: this.brightness, contrast: this.contrast, saturation: this.saturation,
+      sharpness: this.sharpness, blur: this.blur, warmth: this.warmth,
+    };
+    // Preview at a bounded resolution: the math is per pixel, so the look is
+    // identical and a slider drag stays responsive on 4096 px pictures.
+    const maxSide = 900;
+    const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.max(1, Math.round(img.naturalWidth * scale));
+    const h = Math.max(1, Math.round(img.naturalHeight * scale));
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    // Blur first, in SOURCE pixels scaled to preview pixels, like PIL
+    // GaussianBlur(blur) runs before every other step in image_engine.adjust.
+    const blurPx = Math.max(0, Number(values.blur) || 0);
+    if (blurPx > 0) ctx.filter = `blur(${(blurPx * scale).toFixed(2)}px)`;
+    ctx.drawImage(img, 0, 0, w, h);
+    ctx.filter = "none";
+    const frame = ctx.getImageData(0, 0, w, h);
+    applyAdjustPixels(frame.data, w, h, values);
+    ctx.putImageData(frame, 0, 0);
+    if (seq !== this._previewSeq) return;
+    canvas.style.display = "block";
   },
 
   get adjustIsDefault() {
@@ -3327,7 +3344,7 @@ export const store = createStore("agent0StudioStore", {
   get lastSurpriseLabel() {
     if (!(this.prompt || "").trim()) return "";
     if (this.lastSurpriseMode === "local") return "Last: Surprise - instant, free, recombines prompt parts";
-    if (this.lastSurpriseMode === "ai") return "Last: AI invent - the chat model wrote this idea";
+    if (this.lastSurpriseMode === "ai") return "Last: AI invent - the vision model wrote this idea";
     if (this.lastSurpriseMode === "remix") return "Last: Remix - same subject, one different element";
     return "";
   },
@@ -3388,7 +3405,6 @@ export const store = createStore("agent0StudioStore", {
     if ((this.styleRefs || []).some((r) => r.assetId === id)) {
       this._notify("info", "That image is already a reference");
       this.closeInfo();
-      this.tab = "image";
       return;
     }
     try {
@@ -3413,7 +3429,6 @@ export const store = createStore("agent0StudioStore", {
       });
       this._dropNonRefModels();
       this.closeInfo();
-      this.tab = "image";
       this._notify("success", `Added as reference (${this.styleRefs.length}/${limit}) - pick a reference-capable or editing model to use it`);
     } catch (err) {
       this._notify("error", err.message);
@@ -4986,7 +5001,6 @@ export const store = createStore("agent0StudioStore", {
     if (a.prompt) this.prompt = a.prompt;
     if (a.model && this.modelById(a.model)) this.setPrimaryModel(a.model);
     this.closeInfo();
-    this.tab = "image";
     this._notify("info", "Prompt loaded into the editor");
   },
 
@@ -5046,7 +5060,6 @@ export const store = createStore("agent0StudioStore", {
     this.setImage(item.url, item);
     this.adjustBase = item.url;
     this.resetAdjust();
-    this.tab = "image";
     this.enrichCurrentAsset();
   },
 
@@ -5168,121 +5181,6 @@ export const store = createStore("agent0StudioStore", {
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-  },
-
-  // -------------------------------------------------------------------- chat
-  chatModelLabel(info) {
-    if (!info) return "";
-    const bits = [info.name || info.id];
-    if (typeof info.price_in === "number") bits.push(`$${info.price_in}/M in`);
-    if (info.audio) bits.push("audio");
-    if (info.uncensored) bits.push("uncensored");
-    if (this.chatModelFavorites.includes(info.id)) bits.unshift("\u2605");
-    return bits.join(" \u00b7 ");
-  },
-
-  // Price sorting needs one comparable number per model; unknown prices sort
-  // to the end instead of counting as free.
-  _chatPrice(info, which) {
-    const raw = which === "out" ? info.price_out : info.price_in;
-    return typeof raw === "number" && isFinite(raw) ? raw : null;
-  },
-
-  chatModelMatches(info) {
-    if (!info) return false;
-    const query = (this.chatModelQuery || "").trim().toLowerCase();
-    if (query) {
-      const hay = `${info.name || ""} ${info.id || ""}`.toLowerCase();
-      if (!hay.includes(query)) return false;
-    }
-    const price = this._chatPrice(info, "in");
-    switch (this.chatModelFilter) {
-      case "favorites": return this.chatModelFavorites.includes(info.id);
-      case "recent": return this.chatRecentModels.includes(info.id);
-      case "free": return price === 0;
-      case "cheap": return price !== null && price <= 1;
-      case "audio": return !!info.audio;
-      case "reasoning": return !!info.reasoning;
-      case "uncensored": return !!info.uncensored;
-      case "context": return typeof info.context === "number" && info.context >= 100000;
-      default: return true;
-    }
-  },
-
-  _chatCompare(a, b) {
-    const byName = (x, y) => String(x.name || x.id).localeCompare(String(y.name || y.id));
-    // Unknown values must sort to the end, never count as zero. Subtracting two
-    // unknowns would give NaN, which the sort engine treats as "no opinion" and
-    // would leave the list in arbitrary order.
-    const num = (x, y, desc) => {
-      if (x === null && y === null) return 0;
-      if (x === null) return 1;
-      if (y === null) return -1;
-      return desc ? y - x : x - y;
-    };
-    const pin = (m) => this._chatPrice(m, "in");
-    const pout = (m) => this._chatPrice(m, "out");
-    const ctx = (m) => (typeof m.context === "number" ? m.context : null);
-    const fav = (m) => (this.chatModelFavorites.includes(m.id) ? 0 : 1);
-    const rec = (m) => { const i = this.chatRecentModels.indexOf(m.id); return i === -1 ? null : i; };
-    switch (this.chatModelSort) {
-      case "price-desc": return num(pin(a), pin(b), true) || byName(a, b);
-      case "output-asc": return num(pout(a), pout(b), false) || byName(a, b);
-      case "name": return byName(a, b);
-      case "context": return num(ctx(a), ctx(b), true) || byName(a, b);
-      case "recent": return num(rec(a), rec(b), false) || byName(a, b);
-      case "favorite": return (fav(a) - fav(b)) || num(pin(a), pin(b), false) || byName(a, b);
-      default: return num(pin(a), pin(b), false) || byName(a, b);
-    }
-  },
-
-  // Raw filter result for the chat selector (used by the visible counter).
-  get chatModelFilteredOptions() {
-    return (this.chatModelInfo || [])
-      .filter((m) => this.chatModelMatches(m))
-      .slice()
-      .sort((a, b) => this._chatCompare(a, b));
-  },
-
-  // Options for the chat model select. The model in use is ALWAYS an option,
-  // even when the search/filter hides it: a <select> with no option for its
-  // value falls back to showing the first filtered option instead, so the
-  // closed dropdown named a model that was not actually in use and picking
-  // that option fired no change event. Pin the current model at the top.
-  get chatModelOptions() {
-    const shown = this.chatModelFilteredOptions;
-    const current = (this.chatModelInfo || []).find((m) => m.id === this.chatModel);
-    if (!current || shown.some((m) => m.id === current.id)) return shown;
-    return [current, ...shown];
-  },
-
-  get chatModelVisibleCount() {
-    return (this.chatModelFilteredOptions || []).length;
-  },
-
-  noteChatModel(id) {
-    if (!id) return;
-    this.chatRecentModels = [id, ...this.chatRecentModels.filter((x) => x !== id)].slice(0, 12);
-    this.saveSettings();
-  },
-
-  toggleChatModelFavorite(id) {
-    if (!id) return;
-    const on = this.chatModelFavorites.includes(id);
-    this.chatModelFavorites = on
-      ? this.chatModelFavorites.filter((x) => x !== id)
-      : [...this.chatModelFavorites, id];
-    this.saveSettings();
-  },
-
-  setChatModelSortOrder(value) {
-    this.chatModelSort = value;
-    this.saveSettings();
-  },
-
-  setChatModelFilter(value) {
-    this.chatModelFilter = value;
-    this.saveSettings();
   },
 
   // ------------------------------------------------- image model selector
@@ -5449,183 +5347,4 @@ export const store = createStore("agent0StudioStore", {
     this.saveSettings();
   },
 
-  get selectedChatModelLabel() {
-    const found = (this.chatModelInfo || []).find((m) => m.id === this.chatModel);
-    return found ? this.chatModelLabel(found) : this.chatModel;
-  },
-
-  async sendChat() {
-    const text = this.chatInput.trim();
-    if (!text || this.busy) return;
-    this.chatMessages.push({ role: "user", content: text });
-    this.chatInput = "";
-    this.busy = true;
-    this.chatPending = true;
-    this.busyLabel = "Thinking, and rendering anything you asked for";
-    this.noteChatModel(this.chatModel);
-
-    let timer = null;
-    // A batch render can legitimately take minutes, so show the time climbing.
-    // A still spinner with no counter is indistinguishable from a hang.
-    this.chatElapsedSec = 0;
-    const ticker = setInterval(() => { this.chatElapsedSec += 1; }, 1000);
-    const timeout = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`No answer after ${Math.round(this.chatTimeoutMs / 1000)}s.`)), this.chatTimeoutMs);
-    });
-
-    try {
-      const payload = {
-        messages: this.chatMessages.map((m) => ({ role: m.role, content: m.content })),
-        images: this.chatAttach && this.image ? [this.image] : [],
-        model: this.chatModel,
-        system: "You are the art director inside a design studio: you edit the picture on the canvas when asked, you advise on images and prompts, and when the user asks for new pictures you choose the image models and the studio renders them. Answer in at most two short sentences, concretely.",
-      };
-      const data = await Promise.race([this._call("chat", payload), timeout]);
-      // A reply can carry a whole batch made across several models, so keep
-      // each picture's model (for a label under the thumbnail) instead of a
-      // flat list of URLs.
-      const madeItems = (data.images || []).map((x) => ({
-        url: x.url || x.image,
-        model: (x.asset || {}).model || "",
-        id: (x.asset || {}).id || "",
-      })).filter((x) => x.url);
-      this.chatMessages.push({
-        role: "assistant",
-        content: data.text || "(no answer)",
-        action: data.action || null,
-        image: madeItems.length ? madeItems[0].url : (data.url || data.image) || null,
-        images: madeItems.length ? madeItems.map((x) => x.url) : ((data.images || []).map((x) => x.url || x.image).filter(Boolean)),
-        imageItems: madeItems,
-        imageMeta: data.image_meta || null,
-        // Ambiguous model reference: the reply is a question with clickable
-        // options ("sunburst matches 2 models..."). Kept on the message so the
-        // buttons stay until answered.
-        clarify: data.clarify || null,
-        // Agentic next steps proposed for THIS result (clickable chips).
-        suggestions: Array.isArray(data.suggestions) ? data.suggestions.filter(Boolean).slice(0, 5) : [],
-      });
-      // Keep the batch panel truthful: show what THIS reply produced, even when
-      // it produced one image, instead of leaving the previous run's variants
-      // on screen under a new answer.
-      if (Array.isArray(data.images) && data.images.length) {
-        this.lastBatch = data.images.map((x) => ({
-          id: x.asset && x.asset.id, url: x.url, model: (x.asset || {}).model,
-          settings: (x.asset || {}).settings || {},
-          prompt: (x.asset || {}).prompt || "",
-          parent: (x.asset || {}).parent || "", ref_parents: (x.asset || {}).ref_parents || [],
-          batch: (x.asset || {}).batch || "",
-        }));
-        this._loadStripReference();
-        if (this.lastBatch.length > 1) this.openCompareForBatch(this.lastBatch, this.prompt);
-      }
-      const first = data.images && data.images.length ? data.images[0].url : (data.url || data.image);
-      if (first) {
-        this.setImage(first, data.asset || null);
-        this.adjustBase = first;
-        this.resetAdjust();
-        await this.loadLibrary(1);
-      }
-    } catch (err) {
-      this.chatMessages.push({ role: "assistant", content: `Error: ${err.message}` });
-      this._notify("error", err.message);
-    } finally {
-      if (timer) clearTimeout(timer);
-      clearInterval(ticker);
-      this.chatPending = false;
-      this.busy = false;
-      this.busyLabel = "";
-    }
-  },
-
-  clearChat() { this.chatMessages = []; },
-
-  // Clicking one of the clarification choices re-sends the SAME request with
-  // the chosen model substituted for the ambiguous token ("using sunburst" ->
-  // "using gpt-image-2-6-sunburst"). The buttons disappear once answered.
-  // Send one of the assistant's proposed next steps as the next user message.
-  async askSuggestion(msg, text) {
-    const line = String(text || "").trim();
-    if (!line || this.busy) return;
-    if (msg && Array.isArray(msg.suggestions)) msg.suggestions = [];
-    this.chatInput = line;
-    await this.sendChat();
-  },
-
-  async answerClarify(msg, option) {
-    const c = msg && msg.clarify;
-    if (!c || !option || !option.value || this.busy) return;
-    const instruction = String(c.instruction || "").trim();
-    const token = String(c.token || "").trim();
-    let next = instruction;
-    if (token) {
-      const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const re = new RegExp(`(\\b(?:using|use|via|from|with)\\s+)${escaped}\\b`, "i");
-      if (re.test(instruction)) {
-        next = instruction.replace(re, `$1${option.value}`);
-      } else if (new RegExp(`\\b${escaped}\\b`, "i").test(instruction)) {
-        next = instruction.replace(new RegExp(`\\b${escaped}\\b`, "i"), option.value);
-      }
-    }
-    if (!next || next === instruction) {
-      next = `${instruction} (using ${option.value})`;
-    }
-    msg.clarify = null;
-    this.chatInput = next;
-    await this.sendChat();
-  },
-
-  chatActionLabel(msg) {
-    const a = msg && msg.action;
-    if (!a) return "";
-    if (a.op === "adjust") {
-      const parts = [];
-      for (const k of ["brightness", "contrast", "saturation", "sharpness", "blur", "warmth"]) {
-        if (a[k] !== undefined) parts.push(`${k} ${a[k]}`);
-      }
-      return parts.join(", ") || "adjust";
-    }
-    if (a.op === "upscale") return `upscale ${a.factor}x`;
-    if (a.op === "generate") return `${a.op}: ${(a.prompt || "").slice(0, 40)}`;
-    return a.op;
-  },
-
-  async applyChatAction(msg) {
-    const action = msg && msg.action;
-    if (!action || this.busy) return;
-    try {
-      if (action.op === "adjust") {
-        for (const k of ["brightness", "contrast", "saturation", "sharpness", "blur", "warmth"]) {
-          if (action[k] !== undefined) this[k] = action[k];
-        }
-        await this.applyAdjust();
-      } else if (action.op === "remove_bg") {
-        this.bgEngine = "auto";
-        await this.removeBackground();
-      } else if (action.op === "upscale") {
-        this.upscaleFactor = action.factor === 4 ? 4 : 2;
-        await this.upscale();
-      } else if (action.op === "generate") {
-        this.prompt = action.prompt || this.prompt;
-        this.tab = "image";
-        await this.generate();
-      } else {
-        this._notify("error", `Unknown action: ${action.op}`);
-        return;
-      }
-      msg.action = null;
-      this._notify("success", `Applied: ${action.op}`);
-    } catch (err) {
-      this._notify("error", err.message);
-    }
-  },
-
-  openChatImage(msg, src) {
-    const target = src || (msg && (msg.image || (msg.images && msg.images[0])));
-    if (!target) return;
-    this.setImage(target, null);
-    this.adjustBase = target;
-    this.resetAdjust();
-    this.tab = "image";
-    this._notify("info", "Loaded the chat image onto the canvas");
-  },
 });
