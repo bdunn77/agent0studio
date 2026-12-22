@@ -193,6 +193,11 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 
 ## Changelog
 
+### 1.46.4 - faster library loading
+
+- Library and From-library picker now request the server maximum of 120 images per page instead of 40 (3x fewer round trips for the same pictures).
+- Remaining pages are fetched in parallel (bounded batches) rather than one at a time, so a 184-image library finishes in 2 requests instead of a serial chain. Both fill loops stay cancellable by a new filter/sort and de-duplicate by id.
+
 ### 1.46.3 - regression sweep after the full-window change
 
 - The floating mobile **Exit** pill (shown at <=1024px) sat on top of the Generate button in the full-window studio. The header with its x close button is now always on screen in the default view, so the pill is no longer shown.

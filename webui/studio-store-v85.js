@@ -8,6 +8,9 @@ import {
 } from "/components/notifications/notification-store.js";
 
 const API = (name) => `/api/plugins/agent0studio/${name}`;
+// Server clamps per_page to 120. Using the max keeps the library fill to one
+// round trip per 120 images instead of one per 40.
+const LIB_PAGE = 120;
 const MEDIA = "/api/plugins/agent0studio/media";
 
 const ASPECT_RATIOS = ["1:1", "3:2", "2:3", "16:9", "9:16", "4:3", "3:4", "21:9", "9:21", "5:4", "4:5"];
@@ -3225,7 +3228,7 @@ export const store = createStore("agent0StudioStore", {
     // any fill still running for an older query.
     if (!wantAppend) this._refPickToken = (this._refPickToken || 0) + 1;
     const payload = {
-      action: "list", per_page: 40,
+      action: "list", per_page: LIB_PAGE,
       favorites: false, sort: this.sortOrder || "newest",
       q: this.refPickerQuery || "",
     };
@@ -3259,23 +3262,31 @@ export const store = createStore("agent0StudioStore", {
 
   async _fillRefPickerRest(token, payloadBase) {
     let guard = 0;
-    while (token === this._refPickToken && (this.refPickerPage || 1) < (this.refPickerPages || 1) && guard < 60) {
+    while (token === this._refPickToken && (this.refPickerPage || 1) < (this.refPickerPages || 1) && guard < 20) {
       guard += 1;
-      const nextPage = (this.refPickerPage || 1) + 1;
-      try {
-        const data = await this._call("library", { ...payloadBase, page: nextPage });
-        if (token !== this._refPickToken) return;
-        const incoming = data.items || [];
-        const seen = new Set((this.refPickerItems || []).map((i) => i.id));
-        const fresh = incoming.filter((i) => i && i.id && !seen.has(i.id));
-        if (fresh.length) this.refPickerItems = [...(this.refPickerItems || []), ...fresh];
+      const from = (this.refPickerPage || 1) + 1;
+      const to = Math.min(this.refPickerPages || 1, from + 19);
+      const calls = [];
+      for (let p = from; p <= to; p++) calls.push(this._call("library", { ...payloadBase, page: p }));
+      const settled = await Promise.allSettled(calls);
+      if (token !== this._refPickToken) return;
+      const seen = new Set((this.refPickerItems || []).map((i) => i.id));
+      const fresh = [];
+      let lastPage = from - 1, pages = this.refPickerPages || 1;
+      settled.forEach((r, k) => {
+        if (r.status !== "fulfilled" || !r.value) return;
+        const data = r.value;
+        for (const item of (data.items || [])) {
+          if (item && item.id && !seen.has(item.id)) { seen.add(item.id); fresh.push(item); }
+        }
+        lastPage = Math.max(lastPage, data.page || (from + k));
         if (data.total) this.refPickerTotal = data.total;
-        this.refPickerPage = Math.max(this.refPickerPage || 1, data.page || nextPage);
-        if (data.pages) this.refPickerPages = data.pages;
-        if (!incoming.length) break;
-      } catch (err) {
-        return;
-      }
+        if (data.pages) pages = data.pages;
+      });
+      if (fresh.length) this.refPickerItems = [...(this.refPickerItems || []), ...fresh];
+      this.refPickerPage = Math.max(this.refPickerPage || 1, lastPage);
+      this.refPickerPages = pages;
+      if (settled.every((r) => r.status !== "fulfilled")) return;
     }
   },
 
@@ -3631,7 +3642,7 @@ export const store = createStore("agent0StudioStore", {
       // empty project as "unassigned only", which hid every filed image.
       // Omit the filter entirely when it is "All".
       const payload = {
-        action: "list", page: page || 1, per_page: 40,
+        action: "list", page: page || 1, per_page: LIB_PAGE,
         favorites: this.favoritesOnly, sort: this.sortOrder, q: this.libraryQuery || "",
       };
       if (this.project) payload.project = this.project;
@@ -3678,31 +3689,39 @@ export const store = createStore("agent0StudioStore", {
     }
   },
 
-  // Page 1 tells us how many pages exist; keep fetching the rest and appending
-  // them so the grid shows the WHOLE library instead of the first 40. The
-  // library is capped (library_limit, default 500), so this is a few small
-  // local requests. Cancelled only by a new fresh view (token change) - an
-  // append load from scrolling does not cancel it, and both paths de-dupe by
-  // id, so overlapping pages are harmless.
+  // Page 1 tells us how many pages exist; fetch the rest IN PARALLEL and append
+  // them so the grid shows the WHOLE library instead of the first 120. The
+  // library is capped (library_limit, default 500), so this is a couple of
+  // small local requests. Cancelled only by a new fresh view (token change) -
+  // an append load from scrolling does not cancel it, and both paths de-dupe
+  // by id, so overlapping pages are harmless.
   async _fillLibraryRest(token, payloadBase) {
     let guard = 0;
-    while (token === this._fillToken && (this.libraryPage || 1) < (this.libraryPages || 1) && guard < 60) {
+    while (token === this._fillToken && (this.libraryPage || 1) < (this.libraryPages || 1) && guard < 20) {
       guard += 1;
-      const nextPage = (this.libraryPage || 1) + 1;
-      try {
-        const data = await this._call("library", { ...payloadBase, page: nextPage });
-        if (token !== this._fillToken) return;
-        const incoming = data.items || [];
-        const seen = new Set((this.library || []).map((i) => i.id));
-        const fresh = incoming.filter((i) => i && i.id && !seen.has(i.id));
-        if (fresh.length) this.library = [...(this.library || []), ...fresh];
+      const from = (this.libraryPage || 1) + 1;
+      const to = Math.min(this.libraryPages || 1, from + 19);
+      const calls = [];
+      for (let p = from; p <= to; p++) calls.push(this._call("library", { ...payloadBase, page: p }));
+      const settled = await Promise.allSettled(calls);
+      if (token !== this._fillToken) return;
+      const seen = new Set((this.library || []).map((i) => i.id));
+      const fresh = [];
+      let lastPage = from - 1, pages = this.libraryPages || 1;
+      settled.forEach((r, k) => {
+        if (r.status !== "fulfilled" || !r.value) return;
+        const data = r.value;
+        for (const item of (data.items || [])) {
+          if (item && item.id && !seen.has(item.id)) { seen.add(item.id); fresh.push(item); }
+        }
+        lastPage = Math.max(lastPage, data.page || (from + k));
         if (data.total) this.libraryTotal = data.total;
-        this.libraryPage = Math.max(this.libraryPage || 1, data.page || nextPage);
-        if (data.pages) this.libraryPages = data.pages;
-        if (!incoming.length) break;
-      } catch (err) {
-        return;
-      }
+        if (data.pages) pages = data.pages;
+      });
+      if (fresh.length) this.library = [...(this.library || []), ...fresh];
+      this.libraryPage = Math.max(this.libraryPage || 1, lastPage);
+      this.libraryPages = pages;
+      if (settled.every((r) => r.status !== "fulfilled")) return;
     }
   },
 
@@ -3750,7 +3769,7 @@ export const store = createStore("agent0StudioStore", {
     this._libRestoring = true;
     try {
       const payloadBase = {
-        action: "list", per_page: 40,
+        action: "list", per_page: LIB_PAGE,
         favorites: this.favoritesOnly, sort: this.sortOrder, q: this.libraryQuery || "",
       };
       if (this.project) payloadBase.project = this.project;
