@@ -59,7 +59,8 @@ class Library(ApiHandler):
                 after = studio.health()
                 return {"ok": True, "before": before, "after": after}
             if action == "trash":
-                return {"ok": True, "items": studio.list_trash(input.get("limit") or 60)}
+                return {"ok": True, "items": studio.list_trash(input.get("limit") or 60),
+                        "trash_count": studio.trash_count()}
             if action == "restore":
                 return {"ok": True, "restored": studio.restore_asset(str(input.get("id") or ""))}
             if action == "purge":
@@ -103,7 +104,7 @@ class Library(ApiHandler):
                 requested_total = len(ids)
                 verb = str(input.get("verb") or "").strip()
                 favorite = bool(input.get("value", True))
-                if verb not in ("trash", "restore", "favorite", "project"):
+                if verb not in ("trash", "restore", "purge", "favorite", "project"):
                     return {"ok": False, "error": f"Unknown batch verb: {verb}"}
                 done, blocked = studio.batch_assets(
                     ids, verb, value=favorite,

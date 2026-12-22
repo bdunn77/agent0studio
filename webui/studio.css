@@ -270,10 +270,17 @@
 .vs-compare-card.vs-thumb-canvas{position:relative}
 .vs-batch-item.vs-thumb-canvas::after,.vs-compare-card.vs-thumb-canvas::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px #0008;pointer-events:none;z-index:1}
 .vs-trash{margin-bottom:.5rem;padding:.45rem;border:1px solid #ff6b8144;border-radius:.45rem;background:#ff6b810d}
-.vs-trash-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:.4rem;max-height:34vh;overflow:auto}
-.vs-trash-item{display:flex;flex-direction:column;gap:.2rem}
-.vs-trash-item img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:.3rem;display:block;opacity:.75}
+.vs-trash-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:.5rem;max-height:44vh;overflow:auto;padding:.15rem;user-select:none;-webkit-user-select:none}
+.vs-trash-item{position:relative;display:flex;flex-direction:column;gap:.2rem;padding:.2rem;border-radius:.4rem;cursor:pointer;border:1px solid transparent;background:#0002}
+.vs-trash-item:hover{border-color:var(--color-border,#5558)}
+.vs-trash-item img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:.3rem;display:block;opacity:.8;-webkit-user-drag:none}
+.vs-trash-item.vs-trash-picked{outline:2px solid var(--color-primary,#5b7cfa);outline-offset:-2px;background:#24304d}
+.vs-trash-item.vs-trash-picked img{opacity:1}
+.vs-trash-pick{position:absolute;top:6px;left:6px;width:18px;height:18px;z-index:3;cursor:pointer;opacity:.45}
+.vs-trash-item:hover .vs-trash-pick,.vs-trash-item.vs-trash-picked .vs-trash-pick{opacity:1}
 .vs-trash-label{font-size:.62rem;opacity:.75;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vs-btn.vs-btn-danger{color:#ff6b81;border-color:#ff6b8166}
+.vs-btn.vs-btn-danger:hover:not(:disabled){background:#ff6b811f}
 /* ---- two-image comparison ---- */
 .vs-compare-view{position:fixed;inset:0;z-index:75;background:#0c0c0f;display:flex;
   flex-direction:column;isolation:isolate;max-height:100vh;overflow:hidden}
@@ -565,9 +572,10 @@
 .vs-root.vs-lib-expanded .vs-lib-full .vs-timeline{flex:1 1 auto;min-height:0;max-height:none;overflow:auto}
 .vs-root.vs-lib-expanded .vs-timeline-row{padding:.5rem;gap:.7rem}
 .vs-root.vs-lib-expanded .vs-timeline-thumb{width:92px;height:92px;flex:0 0 92px}
-.vs-root.vs-lib-expanded .vs-trash.vs-lib-full{flex:0 1 auto;max-height:34vh;overflow:hidden}
-.vs-root.vs-lib-expanded .vs-trash.vs-lib-full .vs-trash-grid{flex:1 1 auto;min-height:0;max-height:none;overflow:auto;
-  grid-template-columns:repeat(auto-fill,minmax(130px,1fr))}
+.vs-root.vs-lib-expanded .vs-trash.vs-lib-full{flex:1 1 auto;max-height:none;overflow:hidden;display:flex;flex-direction:column;margin-bottom:0}
+.vs-root.vs-lib-expanded .vs-trash.vs-lib-full .vs-trash-grid{flex:1 1 auto;min-height:0;max-height:none;overflow:auto;align-content:start;
+  grid-template-columns:repeat(auto-fill,minmax(clamp(130px,13vw,220px),1fr));gap:.65rem;padding:.25rem}
+.vs-root.vs-lib-expanded .vs-lib-behind{display:none !important}
 
 /* The studio modal fills the Agent Zero window by default (same size the
    expanded library already used). The expand button then only switches to the

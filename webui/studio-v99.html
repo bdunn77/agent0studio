@@ -1,8 +1,8 @@
 <html>
 <head>
   <title>A0 Studio</title>
-  <link rel="stylesheet" href="/plugins/agent0studio/webui/studio.css?v=1797971271">
-  <script type="module" src="/plugins/agent0studio/webui/studio-store-v85.js?v=1797971271"></script>
+  <link rel="stylesheet" href="/plugins/agent0studio/webui/studio.css?v=1797973684">
+  <script type="module" src="/plugins/agent0studio/webui/studio-store-v85.js?v=1797973684"></script>
 </head>
 <body>
 <div x-data>
@@ -862,7 +862,7 @@
           </div>
 
           <!-- TIMELINE -->
-          <div class="vs-card" data-lib-expand-card x-show="$store.agent0StudioStore.panel==='timeline'" :class="$store.agent0StudioStore.libraryExpanded && 'vs-lib-full'">
+          <div class="vs-card" data-lib-expand-card x-show="$store.agent0StudioStore.panel==='timeline'" :class="[$store.agent0StudioStore.libraryExpanded && 'vs-lib-full', $store.agent0StudioStore.libraryExpanded && $store.agent0StudioStore.trashOpen && 'vs-lib-behind']">
             <div class="vs-row" style="margin-bottom:.5rem">
               <strong style="font-size:.85rem">Timeline</strong>
               <span class="vs-hint" x-text="$store.agent0StudioStore.timelineItems.length+' events'"></span>
@@ -899,32 +899,63 @@
 
             <div class="vs-trash" data-lib-expand-card x-show="$store.agent0StudioStore.trashOpen" style="display:none" :class="$store.agent0StudioStore.libraryExpanded && 'vs-lib-full'">
               <div class="vs-row" style="margin-bottom:.35rem">
-                <strong style="font-size:.8rem">Trash</strong>
-                <span class="vs-hint" x-text="$store.agent0StudioStore.trashItems.length+' item(s)'"></span>
+                <strong style="font-size:.85rem">Trash</strong>
+                <span class="vs-hint" x-text="($store.agent0StudioStore.trashCount || $store.agent0StudioStore.trashItems.length)+' item(s)'"></span>
                 <span style="flex:1"></span>
+                <span class="vs-hint" x-show="$store.agent0StudioStore.trashItems.length"
+                      x-text="($store.agent0StudioStore.trashSelectedCount||0)+' selected'"></span>
+                <button class="vs-btn" @click="$store.agent0StudioStore.trashSelectAll()"
+                        :disabled="!$store.agent0StudioStore.trashItems.length"
+                        x-text="$store.agent0StudioStore.trashAllSelected ? 'Clear selection' : 'Select all'"></button>
+                <button class="vs-btn" @click="$store.agent0StudioStore.batchRestoreTrash()"
+                        :disabled="!$store.agent0StudioStore.trashSelectedCount || $store.agent0StudioStore.libraryBusy"
+                        title="Bring the selected images back into the library">Restore selected</button>
+                <button class="vs-btn vs-btn-danger" @click="$store.agent0StudioStore.batchPurgeTrash()"
+                        :disabled="!$store.agent0StudioStore.trashSelectedCount || $store.agent0StudioStore.libraryBusy"
+                        title="Permanently delete the selected images - this cannot be undone">Delete forever</button>
                 <button class="vs-btn" @click="$store.agent0StudioStore.emptyTrash()"
-                        :disabled="!$store.agent0StudioStore.trashItems.length">Empty trash</button>
+                        :disabled="!$store.agent0StudioStore.trashItems.length || $store.agent0StudioStore.libraryBusy">Empty trash</button>
+                <button class="vs-btn" @click="$store.agent0StudioStore.toggleTrashView()"
+                        title="Close the trash and go back to the library">Close trash</button>
+              </div>
+              <div class="vs-name-editor" x-show="$store.agent0StudioStore.confirmOpen && !$store.agent0StudioStore.stripConfirmOpen" style="display:none">
+                <span class="vs-hint" style="flex:1 1 12rem;min-width:0"
+                      x-text="$store.agent0StudioStore.confirmMessage"></span>
+                <button type="button" class="vs-btn vs-btn-primary"
+                        @click="$store.agent0StudioStore.runConfirm()">Yes</button>
+                <button type="button" class="vs-btn"
+                        @click="$store.agent0StudioStore.cancelConfirm()">Cancel</button>
+              </div>
+              <div class="vs-hint" style="margin-bottom:.35rem" x-show="$store.agent0StudioStore.trashItems.length">
+                Click to select · Ctrl/Cmd+click to toggle · Shift+click for a range · drag to select many · Ctrl+A to select all.
               </div>
               <template x-if="!$store.agent0StudioStore.trashItems.length">
                 <div class="vs-empty">The trash is empty.</div>
               </template>
               <div class="vs-trash-grid">
                 <template x-for="it in $store.agent0StudioStore.trashItems" :key="it.id">
-                  <div class="vs-trash-item">
+                  <div class="vs-trash-item" :data-id="it.id"
+                       :class="{ 'vs-trash-picked': $store.agent0StudioStore.isTrashSelected(it.id) }"
+                       @click="$store.agent0StudioStore.trashItemClick(it, $event)"
+                       :title="it.label || it.prompt || it.id">
+                    <input type="checkbox" class="vs-pick vs-trash-pick"
+                           :checked="$store.agent0StudioStore.isTrashSelected(it.id)"
+                           @click.stop="$store.agent0StudioStore.trashItemClick(it, $event)"
+                           title="Select this image">
                     <template x-if="it.id">
-                      <img :src="$store.agent0StudioStore.thumbSrc(it)" :alt="it.label" loading="lazy" decoding="async">
+                      <img draggable="false" :src="$store.agent0StudioStore.thumbSrc(it)" :alt="it.label" loading="lazy" decoding="async">
                     </template>
                     <div class="vs-trash-label" x-text="it.label"></div>
                     <div class="vs-row" style="gap:.2rem">
-                      <button class="vs-btn" style="flex:1" @click="$store.agent0StudioStore.restoreFromTrash(it)">Restore</button>
-                      <button class="vs-btn" style="flex:1" @click="$store.agent0StudioStore.purgeFromTrash(it)">Delete</button>
+                      <button class="vs-btn" style="flex:1" @click.stop="$store.agent0StudioStore.restoreFromTrash(it)">Restore</button>
+                      <button class="vs-btn" style="flex:1" @click.stop="$store.agent0StudioStore.purgeFromTrash(it)">Delete</button>
                     </div>
                   </div>
                 </template>
               </div>
             </div>
           <!-- MEDIA / library -->
-          <div class="vs-card" data-lib-expand-card x-show="$store.agent0StudioStore.panel==='media'" :class="$store.agent0StudioStore.libraryExpanded && 'vs-lib-full'">
+          <div class="vs-card" data-lib-expand-card x-show="$store.agent0StudioStore.panel==='media'" :class="[$store.agent0StudioStore.libraryExpanded && 'vs-lib-full', $store.agent0StudioStore.libraryExpanded && $store.agent0StudioStore.trashOpen && 'vs-lib-behind']">
             <div class="vs-row" style="margin-bottom:.5rem">
               <strong style="font-size:.85rem">Library</strong>
               <span class="vs-hint" x-text="$store.agent0StudioStore.libraryTotal+' images'"></span>
@@ -963,7 +994,7 @@
               <button class="vs-btn" x-show="$store.agent0StudioStore.libraryQuery"
                       @click="$store.agent0StudioStore.clearLibraryQuery()" title="Clear search">×</button>
             </div>
-            <div class="vs-name-editor" x-show="$store.agent0StudioStore.confirmOpen && !$store.agent0StudioStore.stripConfirmOpen" style="display:none">
+            <div class="vs-name-editor" x-show="$store.agent0StudioStore.confirmOpen && !$store.agent0StudioStore.stripConfirmOpen && !$store.agent0StudioStore.trashOpen" style="display:none">
               <span class="vs-hint" style="flex:1 1 12rem;min-width:0"
                     x-text="$store.agent0StudioStore.confirmMessage"></span>
               <button type="button" class="vs-btn vs-btn-primary"

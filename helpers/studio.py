@@ -731,6 +731,19 @@ def batch_assets(ids: list[str], verb: str, value: bool = True,
                 record.pop("trashed", None)
                 record.pop("trashed_at", None)
                 done += 1
+        elif verb == "purge":
+            # Permanent delete of selected trash items. A record that a live
+            # image still cites as parent/reference is blocked, never orphaned.
+            counts = children_counts(index)
+            for asset_id in ids:
+                record = index.get(asset_id)
+                if not record:
+                    continue
+                if counts.get(asset_id, 0) > 0:
+                    blocked.append(asset_id)
+                    continue
+                _purge(asset_id, index, False)
+                done += 1
         elif verb == "favorite":
             for asset_id in ids:
                 record = index.get(asset_id)

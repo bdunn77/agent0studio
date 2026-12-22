@@ -259,6 +259,8 @@ export const store = createStore("agent0StudioStore", {
   selection: [],        // asset ids picked for batch actions
   trashItems: [],
   trashCount: 0,
+  trashSelection: [],
+  trashAnchor: null,
   duplicateCount: 0,
   trashOpen: false,
   timelineItems: [],
@@ -793,7 +795,10 @@ export const store = createStore("agent0StudioStore", {
         if (key === "a") {
           const el = document.activeElement;
           const typing = el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
-          if (!typing && this.panel === "media" && (this.library || []).length) {
+          if (!typing && this.trashOpen && (this.trashItems || []).length) {
+            this.trashSelectAll();
+            event.preventDefault();
+          } else if (!typing && this.panel === "media" && (this.library || []).length) {
             this.selectPage();
             event.preventDefault();
           } else if (!typing && this.panel === "timeline" && (this.timelineItems || []).length) {
@@ -4070,6 +4075,8 @@ export const store = createStore("agent0StudioStore", {
     if (kind === "trash_duplicates") await this.trashDuplicates(true);
     else if (kind === "empty_trash") await this.emptyTrash(true);
     else if (kind === "purge") await this.purgeFromTrash(target, true);
+    else if (kind === "trash_restore") await this.batchRestoreTrash(true);
+    else if (kind === "trash_purge") await this.batchPurgeTrash(true);
     else if (kind === "delete_asset") await this.deleteAsset(target, true);
     else if (kind === "compare_keep") await this.keepComparePicks(true);
     else if (kind === "compare_trash") await this.deleteComparePicks(true);
@@ -4397,7 +4404,7 @@ export const store = createStore("agent0StudioStore", {
     this._marqueeBound = true;
     const self = this;
     let grid = null, mode = "lib", box = null, startX = 0, startY = 0, moved = false, base = [];
-    const SEL = { lib: ".vs-thumb", cmp: ".vs-compare-card", strip: ".vs-batch-item", timeline: ".vs-timeline-row" };
+    const SEL = { lib: ".vs-thumb", cmp: ".vs-compare-card", strip: ".vs-batch-item", timeline: ".vs-timeline-row", trash: ".vs-trash-item" };
 
     const onMove = (ev) => {
       if (!grid) return;
@@ -4426,6 +4433,7 @@ export const store = createStore("agent0StudioStore", {
       const next = [...base];
       for (const id of hits) if (!next.includes(id)) next.push(id);
       if (mode === "cmp" || mode === "strip") self.compareSelected = next;
+      else if (mode === "trash") self.trashSelection = next;
       else self.selection = next;
     };
 
@@ -4451,6 +4459,7 @@ export const store = createStore("agent0StudioStore", {
         if (!g) { g = closest(".vs-compare-grid"); m = "cmp"; }
         if (!g) { g = closest(".vs-batch-grid"); m = "strip"; }
         if (!g) { g = closest(".vs-timeline"); m = "timeline"; }
+        if (!g) { g = closest(".vs-trash-grid"); m = "trash"; }
         if (!g) return;
         // Checkboxes and the small overlay buttons must never start a drag.
         if (closest(".vs-pick, button, input, select, a, label")) return;
@@ -4459,7 +4468,8 @@ export const store = createStore("agent0StudioStore", {
         startX = ev.clientX;
         startY = ev.clientY;
         moved = false;
-        base = ev.shiftKey ? [...(((m === "cmp" || m === "strip") ? self.compareSelected : self.selection) || [])] : [];
+        const cur = (m === "cmp" || m === "strip") ? self.compareSelected : (m === "trash" ? self.trashSelection : self.selection);
+        base = ev.shiftKey ? [...(cur || [])] : [];
         window.addEventListener("pointermove", onMove, true);
         window.addEventListener("pointerup", onUp, true);
       } catch (err) {}
@@ -4556,9 +4566,12 @@ export const store = createStore("agent0StudioStore", {
   // ----------------------------------------------------------------- trash
   async loadTrash() {
     try {
-      const data = await this._call("library", { action: "trash", limit: 60 });
+      const data = await this._call("library", { action: "trash", limit: 200 });
       this.trashItems = data.items || [];
-      this.trashCount = this.trashItems.length;
+      this.trashCount = data.trash_count != null ? data.trash_count : this.trashItems.length;
+      const live = new Set(this.trashItems.map((i) => i && i.id).filter(Boolean));
+      this.trashSelection = (this.trashSelection || []).filter((id) => live.has(id));
+      if (this.trashAnchor && !live.has(this.trashAnchor)) this.trashAnchor = null;
     } catch (err) {
       this._notify("error", `Trash: ${err.message}`);
     }
@@ -4573,6 +4586,7 @@ export const store = createStore("agent0StudioStore", {
     const gone = new Set((ids || []).filter(Boolean));
     if (gone.size) {
       this.selection = (this.selection || []).filter((id) => !gone.has(id));
+      this.trashSelection = (this.trashSelection || []).filter((id) => !gone.has(id));
       this.lastBatch = (this.lastBatch || []).filter((b) => !(b && gone.has(b.id)));
       this.compareBatch = (this.compareBatch || []).filter((i) => !(i && gone.has(i.id)));
       this.compareSelected = (this.compareSelected || []).filter((id) => !gone.has(id));
@@ -4617,7 +4631,103 @@ export const store = createStore("agent0StudioStore", {
   async toggleTrashView() {
     this.trashOpen = !this.trashOpen;
     if (this.trashOpen) await this.loadTrash();
-    else await this.reloadLibrary();
+    else { this.trashSelection = []; this.trashAnchor = null; await this.reloadLibrary(); }
+  },
+
+  // ---------------------------------------------------- trash selection
+  // Same rules as the library grid: plain click picks one, Ctrl/Cmd toggles,
+  // Shift selects the range from the last anchor, drag draws a marquee.
+  isTrashSelected(id) { return (this.trashSelection || []).includes(id); },
+  get trashSelectedCount() { return (this.trashSelection || []).length; },
+  get trashAllSelected() {
+    const ids = this._trashIds();
+    return ids.length > 0 && ids.every((id) => this.isTrashSelected(id));
+  },
+  _trashIds() { return (this.trashItems || []).map((i) => i && i.id).filter(Boolean); },
+  toggleTrashSelect(item) {
+    const id = item && item.id;
+    if (!id) return;
+    const list = [...(this.trashSelection || [])];
+    const at = list.indexOf(id);
+    if (at >= 0) list.splice(at, 1); else list.push(id);
+    this.trashSelection = list;
+  },
+  trashSelectRangeTo(item, additive) {
+    const ids = this._trashIds();
+    const idx = ids.indexOf(item && item.id);
+    if (idx < 0) return;
+    let a = this.trashAnchor == null ? idx : ids.indexOf(this.trashAnchor);
+    if (a < 0) a = idx;
+    const lo = Math.min(a, idx), hi = Math.max(a, idx);
+    const base = additive ? [...(this.trashSelection || [])] : [];
+    for (const id of ids.slice(lo, hi + 1)) if (!base.includes(id)) base.push(id);
+    this.trashSelection = base;
+  },
+  trashSelectAll() {
+    const all = this._trashIds();
+    this.trashSelection = this.trashAllSelected ? [] : all;
+  },
+  clearTrashSelection() { this.trashSelection = []; this.trashAnchor = null; },
+  trashItemClick(item, event) {
+    if (this._marqueeTs && (Date.now() - this._marqueeTs) < 300) return;
+    if (!item || !item.id) return;
+    if (event && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      this.trashAnchor = item.id;
+      this.toggleTrashSelect(item);
+      return;
+    }
+    if (event && event.shiftKey) {
+      event.preventDefault();
+      this.trashSelectRangeTo(item, event.ctrlKey || event.metaKey);
+      return;
+    }
+    this.trashAnchor = item.id;
+    this.trashSelection = [item.id];
+  },
+
+  // Batch actions on the selected trash items.
+  async batchRestoreTrash(confirmed) {
+    const ids = [...(this.trashSelection || [])];
+    if (!ids.length) return;
+    if (this.libraryBusy) { this._notify("info", "Another library action is still running"); return; }
+    if (!confirmed) {
+      this.askConfirm("trash_restore", `Restore ${ids.length} image(s) to the library?`, { ids });
+      return;
+    }
+    this.libraryBusy = true;
+    try {
+      const data = await this._call("library", { action: "batch", verb: "restore", ids });
+      this.clearTrashSelection();
+      await this.loadTrash();
+      await this.reloadLibrary();
+      if (this.panel === "timeline" || (this.timelineItems || []).length) await this.loadTimeline();
+      this._notify("success", `${data.affected || 0} image(s) restored`);
+    } catch (err) {
+      this._notify("error", err.message);
+    } finally { this.libraryBusy = false; }
+  },
+
+  async batchPurgeTrash(confirmed) {
+    const ids = [...(this.trashSelection || [])];
+    if (!ids.length) return;
+    if (this.libraryBusy) { this._notify("info", "Another library action is still running"); return; }
+    if (!confirmed) {
+      this.askConfirm("trash_purge", `Delete ${ids.length} image(s) forever? This cannot be undone.`, { ids });
+      return;
+    }
+    this.libraryBusy = true;
+    try {
+      const data = await this._call("library", { action: "batch", verb: "purge", ids });
+      this.clearTrashSelection();
+      await this.loadTrash();
+      if (this.panel === "timeline" || (this.timelineItems || []).length) await this.loadTimeline();
+      const blocked = (data.blocked || []).length;
+      if (blocked) this._notify("info", `${data.affected || 0} deleted forever; ${blocked} still referenced by live images`);
+      else this._notify("success", `${data.affected || 0} image(s) deleted forever`);
+    } catch (err) {
+      this._notify("error", err.message);
+    } finally { this.libraryBusy = false; }
   },
 
   async restoreFromTrash(item) {

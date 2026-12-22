@@ -193,6 +193,14 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 
 ## Changelog
 
+### 1.47.1 - trash: expandable, full-grid and fully selectable
+
+- The **Trash** now fills the expanded library like the Media grid (it used to stay a 34vh horizontal strip). It also gets a taller grid in the normal view.
+- Trash items are selectable exactly like library thumbnails: **click** picks one, **Ctrl/Cmd+click** toggles, **Shift+click** selects a range from the last anchor, **drag** draws a marquee (Shift+drag adds), **Ctrl+A** selects all. Each tile shows a checkbox, and a blue outline marks what is selected.
+- New batch buttons in the trash header: **Select all / Clear selection**, **Restore selected** (back into the library) and **Delete forever** (permanent purge of the selected items, confirmed first). Each tile's own Restore and Delete still work on one item.
+- Added the `purge` verb to the library batch endpoint so deleting many trashed images is one index write; an item still cited as a parent/reference by a live image is blocked, never orphaned.
+- **Close trash** button returns to the library grid while staying in the expanded view.
+
 ### 1.47.0 - full size viewer: arrow navigation and the image action strip
 
 - The full-size viewer opened from the expanded library now has **← / →** buttons with a **n / total** counter, so you step through every image of the sequence without leaving the enlarged view (Arrow keys still work too; the sequence follows the library grid while it is expanded).
