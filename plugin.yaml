@@ -1,7 +1,7 @@
 name: agent0studio
 title: A0 Studio
 description: Venice-style image creation and editing studio powered by the Agent Zero API key — generate with the full model catalogue, AI-edit with 40 editing models (mask, doodle, multi-reference), remove backgrounds, upscale, adjust, crop, add text and manage a library.
-version: 1.46.0
+version: 1.46.1
 author: Brent Dunn
 license: MIT
 tags: [image, ui, tools, api, workflow]

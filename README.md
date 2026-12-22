@@ -193,6 +193,11 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 
 ## Changelog
 
+### 1.46.1 - library shows every image
+
+- The library now loads **all** images on open instead of only the first page of 40: after page 1 the remaining pages are fetched and appended automatically (cancelled only by a new filter/sort, so a concurrent append cannot cut it short).
+- In the full-window studio the library grid is no longer a nested 44vh scroll box: it grows to its full height and the studio itself scrolls, so every thumbnail is reachable with normal page scrolling. The expanded library still scrolls inside its own full-height grid.
+
 ### 1.46.0 - studio fills the window by default; expanded grid no longer stacks
 
 - The studio modal now opens at the full Agent Zero window size (the same size the expanded library used to jump to). The **Expand library** button still switches to the library-only view (header hidden, prompt/model column hidden) inside that window, and does not change the window size any more.

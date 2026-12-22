@@ -560,6 +560,9 @@
   transform:none !important;border-radius:0 !important}
 .modal-inner.vs-studio-host .modal-scroll,.modal-inner:has(.vs-root) .modal-scroll{flex:1 1 auto;min-height:0;
   max-height:none !important;overflow-y:auto !important}
+/* The studio itself scrolls now, so the library grid is not a 44vh letterbox:
+   it grows and every loaded thumbnail is reachable by normal page scrolling. */
+.modal-inner.vs-studio-host .vs-grid,.modal-inner:has(.vs-root) .vs-grid{max-height:none;overflow:visible}
 .modal-inner.vs-lib-host .modal-header,.modal-inner:has(.vs-root.vs-lib-expanded) .modal-header{display:none !important}
 .modal-inner.vs-lib-host .modal-scroll,.modal-inner:has(.vs-root.vs-lib-expanded) .modal-scroll{height:auto;padding:0 !important;overflow:hidden !important}
 .modal-inner.vs-lib-host .modal-bd,.modal-inner:has(.vs-root.vs-lib-expanded) .modal-bd{height:100%;min-height:0}

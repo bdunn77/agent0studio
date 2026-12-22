@@ -3586,6 +3586,9 @@ export const store = createStore("agent0StudioStore", {
   async loadLibrary(page, append) {
     const seq = ++this._libSeq;
     const wantAppend = !!append;
+    // A fresh (page 1) load starts a new library view: its fill token cancels
+    // any fill still running for an older filter/sort.
+    if (!wantAppend) this._fillToken = (this._fillToken || 0) + 1;
     try {
       // Reset a ghost project BEFORE asking: a deleted id used to filter every
       // image out while both dropdowns still read "All".
@@ -3630,11 +3633,44 @@ export const store = createStore("agent0StudioStore", {
       if (this.project && !(data.projects || []).some((p) => p.id === this.project)) this.project = "";
       this.trashCount = data.trash_count || 0;
       this.duplicateCount = data.duplicate_count || 0;
+      // First page only is not the library: quietly pull the remaining pages so
+      // the grid shows every image instead of just the first 40.
+      if (!wantAppend && (this.libraryPages || 1) > 1) {
+        this._fillLibraryRest(this._fillToken, payload);
+      }
     } catch (err) {
       if (seq !== this._libSeq) return;
       this._notify("error", `Library: ${err.message}`);
     } finally {
       if (this._libSeq === seq) this.libraryLoadingMore = false;
+    }
+  },
+
+  // Page 1 tells us how many pages exist; keep fetching the rest and appending
+  // them so the grid shows the WHOLE library instead of the first 40. The
+  // library is capped (library_limit, default 500), so this is a few small
+  // local requests. Cancelled only by a new fresh view (token change) - an
+  // append load from scrolling does not cancel it, and both paths de-dupe by
+  // id, so overlapping pages are harmless.
+  async _fillLibraryRest(token, payloadBase) {
+    let guard = 0;
+    while (token === this._fillToken && (this.libraryPage || 1) < (this.libraryPages || 1) && guard < 60) {
+      guard += 1;
+      const nextPage = (this.libraryPage || 1) + 1;
+      try {
+        const data = await this._call("library", { ...payloadBase, page: nextPage });
+        if (token !== this._fillToken) return;
+        const incoming = data.items || [];
+        const seen = new Set((this.library || []).map((i) => i.id));
+        const fresh = incoming.filter((i) => i && i.id && !seen.has(i.id));
+        if (fresh.length) this.library = [...(this.library || []), ...fresh];
+        if (data.total) this.libraryTotal = data.total;
+        this.libraryPage = Math.max(this.libraryPage || 1, data.page || nextPage);
+        if (data.pages) this.libraryPages = data.pages;
+        if (!incoming.length) break;
+      } catch (err) {
+        return;
+      }
     }
   },
 
@@ -3738,6 +3774,7 @@ export const store = createStore("agent0StudioStore", {
           this._libRestoreScroll = null;
         });
       });
+      if (pages < (first.pages || 1)) this._fillLibraryRest(this._fillToken, payloadBase);
     } catch (err) {
       if (seq === this._libSeq) this._notify("error", `Library: ${err.message}`);
     } finally {
