@@ -14,7 +14,6 @@
 .vs-btn:hover:not(:disabled){background:#ffffff14}
 .vs-btn:disabled{opacity:.45;cursor:not-allowed}
 .vs-btn-primary{background:var(--color-primary,#5b7cfa);color:#fff;border-color:transparent;font-weight:600}
-.vs-btn-danger{color:#ff6b81}
 .vs-select,.vs-input{width:100%;padding:.4rem .5rem;border-radius:.45rem;border:1px solid var(--color-border,#3333);background:var(--color-background,#0002);color:inherit;font-size:.82rem}
 .vs-canvas-wrap{position:relative;display:flex;justify-content:center;align-items:center;background:repeating-conic-gradient(#0002 0% 25%,#0000 0% 50%) 50%/18px 18px;border-radius:.6rem;min-height:320px;padding:.5rem;border:1px solid var(--color-border,#3333);overflow:hidden}
 .vs-canvas-stack{position:relative;line-height:0;max-width:100%}
@@ -268,7 +267,6 @@
   overscroll-behavior:contain;scrollbar-gutter:stable}
 .vs-compare-picked{outline:2px solid var(--color-primary,#5b7cfa);outline-offset:-2px;background:#24304d}
 .vs-compare-card img{cursor:zoom-in}
-.vs-compare-pair{flex:1;display:grid;grid-template-columns:1fr 1fr;gap:.6rem;padding:.6rem;min-height:0}
 .vs-compare-card{display:flex;flex-direction:column;gap:.35rem;min-height:0;background:#1b1b1f;border:1px solid #ffffff26;border-radius:.5rem;padding:.4rem}
 /* ---- reference image card (first, framed, never deletable) ---- */
 .vs-compare-ref{position:relative;border:2px solid #ffd54a;background:#221f14;

@@ -193,6 +193,12 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 
 ## Changelog
 
+### 1.45.1 - dead-code sweep after the tab removal and library expansion
+
+- Removed unused store members left behind by earlier UI rewrites: `aspectRatios`, `doodleOpacity`, `displayH`, `promptLimitInfo`, `newModels`, `previousImage` and the unused getters `compareBatchCards`, `canvasTrashLabel`, `editModelLabel`, `editSourceRef`, `negativePromptLimit`, `editExtrasInfo`, `styleRefModels`.
+- Removed the unused library-bar measuring machinery (`libBarHeight`, `_measureLibBar`, `_watchLibBar`, the `--vs-libbar-h` CSS variable) from the expanded-library feature: the layout is pure CSS, so the observer and measurement were dead work.
+- Removed the unused `image_data_url` helper from `helpers/a0_client.py` and two unused CSS rules (`.vs-btn-danger`, `.vs-compare-pair`). Deleted stale local `.bak` copies of the HTML and CSS.
+
 ### 1.45.0 - expand library (full-screen media / timeline view)
 
 - Added an **Expand library** button beside Media / Timeline. It fills the studio window with the active view (Media grid or Timeline) at larger thumbnail sizes so far more images fit on screen, with the library tools strip (view switch, selection count, favourite, compare, sheet, download, file into project, trash, clear) floating pinned at the top.

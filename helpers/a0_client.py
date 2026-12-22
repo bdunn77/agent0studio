@@ -691,7 +691,3 @@ class A0Client:
             "finish_reason": choice.get("finish_reason") or "",
             "truncated": (choice.get("finish_reason") or "") == "length",
         }
-
-
-def image_data_url(blob: bytes, mime: str) -> str:
-    return f"data:{mime};base64,{base64.b64encode(blob).decode()}"

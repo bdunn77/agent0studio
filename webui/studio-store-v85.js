@@ -41,7 +41,6 @@ export const store = createStore("agent0StudioStore", {
   modelsFetchedAt: 0,
   catalogRefreshSeconds: 600,
   newModelsNotice: "",
-  newModels: [],
   // Library mutations (trash / restore / purge / batch / file-into-project) run
   // on their own flag so they keep working while images render. Sharing the
   // generation `busy` flag made every delete a silent no-op during a run.
@@ -61,7 +60,6 @@ export const store = createStore("agent0StudioStore", {
   canvasSeq: 0,
   panel: "media",
   libraryExpanded: false,
-  libBarHeight: 0,
 
   // --------------------------------------------------------------- catalogue
   models: [],
@@ -76,7 +74,6 @@ export const store = createStore("agent0StudioStore", {
   modelQuery: "",
   modelSortChoices: ["favorite", "price-asc", "price-desc", "newest", "name", "recent", "catalogue"],
   modelFilterChoices: ["all", "editing", "favorites", "recent", "refs", "cheap", "uncensored"],
-  aspectRatios: ASPECT_RATIOS,
   stylePresets: STYLE_PRESETS,
 
   starters: [
@@ -128,7 +125,6 @@ export const store = createStore("agent0StudioStore", {
   // side door through the info modal.
   refPickerOpen: false,
   refPickerQuery: "",
-  promptLimitInfo: null,
 
   // ----------------------------------------------------------------- canvas
   image: null,
@@ -139,7 +135,6 @@ export const store = createStore("agent0StudioStore", {
   hasAlpha: false,
   currentAsset: null,
   displayW: 0,
-  displayH: 0,
 
   // ------------------------------------------------------------- zoom / view
   zoom: 1,
@@ -192,7 +187,6 @@ export const store = createStore("agent0StudioStore", {
   // colour means ("a dog in the blue doodle, a bird in the green one").
   paintMode: "mask",         // mask | doodle
   doodleColor: "#3b82f6",
-  doodleOpacity: 0.9,
   doodlePalette: [
     "#ffffff", "#000000", "#ef4444", "#f97316", "#eab308",
     "#22c55e", "#14b8a6", "#3b82f6", "#6366f1", "#8b5cf6",
@@ -271,7 +265,6 @@ export const store = createStore("agent0StudioStore", {
   // -------------------------------------------------------------- undo / redo
   undoStack: [],
   redoStack: [],
-  previousImage: null,
   compareMode: false,
   comparePos: 50,
   compareOpen: false,
@@ -363,13 +356,6 @@ export const store = createStore("agent0StudioStore", {
         };
       }
     } catch (err) { /* render the bare reference card */ }
-  },
-
-  // Cards actually rendered: the reference first, then the children.
-  get compareBatchCards() {
-    const ref = this.compareReference;
-    const kids = this.compareBatch || [];
-    return ref ? [ref, ...kids] : kids;
   },
 
   async _loadCompareReference() {
@@ -546,11 +532,9 @@ export const store = createStore("agent0StudioStore", {
 
   cleanup() {
     if (catalogTimer) { clearInterval(catalogTimer); catalogTimer = null; }
-    if (this._libBarObs) { try { this._libBarObs.disconnect(); } catch (err) {} this._libBarObs = null; }
     this.libraryExpanded = false;
     try {
       for (const el of document.querySelectorAll(".modal-inner.vs-lib-host")) el.classList.remove("vs-lib-host");
-      document.documentElement.style.removeProperty("--vs-libbar-h");
     } catch (err) {}
   },
 
@@ -921,7 +905,6 @@ export const store = createStore("agent0StudioStore", {
         if (!previousIds.has(m.id)) fresh.push(m);
       }
     }
-    this.newModels = fresh.map((m) => m.id);
     if (fresh.length) {
       this.newModelsNotice = `${fresh.length} new model(s): ${fresh.map((m) => m.name || m.id).slice(0, 4).join(", ")}${fresh.length > 4 ? "\u2026" : ""}`;
       this._notify("success", this.newModelsNotice);
@@ -1047,7 +1030,6 @@ export const store = createStore("agent0StudioStore", {
     if (!limits.length) return this.modelPromptLimit(this.model);
     return Math.min(...limits.map((l) => l.limit));
   },
-  get negativePromptLimit() { return this.promptLimit; },
   get promptOverLimit() { return this.prompt.length > this.promptLimit; },
   get supportsTransparent() { return !!(((this.currentModel || {}).constraints || {}).supportsTransparentBackground); },
   get isEditingModel() { return !!(this.currentModel && this.currentModel.is_edit); },
@@ -1079,7 +1061,6 @@ export const store = createStore("agent0StudioStore", {
     return c.combineImages === false ? 1 : 3;
   },
   // The attached images an editing model works on (all references, in order).
-  get editSourceRef() { return (this.styleRefs || [])[0] || null; },
   get editSourceImages() {
     const refs = (this.styleRefs || []).filter((r) => r && r.dataUrl);
     if (refs.length) return refs.map((r) => ({ image: r.dataUrl, asset_id: r.assetId || undefined }));
@@ -1632,7 +1613,6 @@ export const store = createStore("agent0StudioStore", {
     this.compareMode = false;
     this.maskOn = false;
     this.maskDirty = false;
-    this.previousImage = null;
     this.undoStack = [];
     this.redoStack = [];
     this.appliedAdjust = { ...ADJUST_NEUTRAL };
@@ -1648,7 +1628,6 @@ export const store = createStore("agent0StudioStore", {
   // (recoverable, and blocked while it is still a reference); a loose upload
   // or local edit that has no library record is only taken off the canvas.
   canvasDeleteArmed: false,
-  get canvasTrashLabel() { return "\u{1F5D1}"; },
   get canvasTrashTitle() {
     if (!this.image) return "Nothing on the canvas to delete";
     if (this.canvasDeleteArmed) return "Press again to delete the image on the canvas";
@@ -1698,7 +1677,6 @@ export const store = createStore("agent0StudioStore", {
       this.hasAlpha = false;
       this.currentAsset = null;
       this.adjustBase = null;
-      this.previousImage = null;
       this.undoStack = [];
       this.redoStack = [];
       this.disarmCanvasDelete();
@@ -1709,9 +1687,7 @@ export const store = createStore("agent0StudioStore", {
     const img = document.querySelector(".vs-canvas-stack img");
     if (!img) return;
     const w = img.clientWidth || img.width || 0;
-    const h = img.clientHeight || img.height || 0;
     if (w) this.displayW = w;
-    if (h) this.displayH = h;
   },
 
   overlayRect() {
@@ -1722,7 +1698,6 @@ export const store = createStore("agent0StudioStore", {
   // -------------------------------------------------------------- undo / redo
   snapshot() {
     if (!this.image) return;
-    this.previousImage = this.image;
     this.undoStack.push({ image: this.image, base: this.adjustBase });
     if (this.undoStack.length > 25) this.undoStack.shift();
     this.redoStack = [];
@@ -1737,7 +1712,6 @@ export const store = createStore("agent0StudioStore", {
     this.redoStack.push({ image: this.image, base: this.adjustBase });
     this.setImage(prev.image, null);
     this.adjustBase = prev.base || prev.image;
-    this.previousImage = prev.image;
     this.resetAdjust();
     this._notify("info", "Undid the last change");
   },
@@ -1754,9 +1728,8 @@ export const store = createStore("agent0StudioStore", {
 
   // ------------------------------------------------------- before / after view
   // A/B compares two images the user chose. It used to compare against
-  // `previousImage`, i.e. whatever happened to be on the canvas last - after a
-  // four-image batch that was image #1 versus image #1, which is why it made no
-  // sense.
+  // whatever happened to be on the canvas last - after a four-image batch that
+  // was image #1 versus image #1, which is why it made no sense.
   get compareBeforeUrl() { return (this.compareBefore && this.compareBefore.url) || ""; },
   get compareAfterUrl() { return (this.compareAfter && this.compareAfter.url) || ""; },
 
@@ -2436,10 +2409,6 @@ export const store = createStore("agent0StudioStore", {
   get editPromptLimit() {
     return (((this.editModelInfo || {}).constraints || {}).promptCharacterLimit) || 32000;
   },
-  get editModelLabel() {
-    const m = this.editModelInfo;
-    return m ? (m.name || m.id) : (this.editModel || "");
-  },
   editUnitCost(modelId) {
     const m = (this.editModels || []).find((x) => x.id === (modelId || this.editModel)) || this.editModelInfo;
     if (!m) return null;
@@ -2686,12 +2655,6 @@ export const store = createStore("agent0StudioStore", {
       if (id && (this.editModels || []).some((m) => m.id === id) && !ids.includes(id)) ids.push(id);
     }
     return ids;
-  },
-  get editExtrasInfo() {
-    return this.activeEditModels
-      .filter((id) => id !== this.editModel)
-      .map((id) => (this.editModels || []).find((m) => m.id === id))
-      .filter(Boolean);
   },
   get editModelChoices() {
     const used = new Set(this.activeEditModels);
@@ -3404,12 +3367,6 @@ export const store = createStore("agent0StudioStore", {
   },
 
   // ---------------------------------------- use a library image as a style ref
-  get styleRefModels() {
-    return (this.models || []).filter(
-      (m) => m.supports_style_references && ((m.constraints || {}).maxStyleReferences || 0) > 0,
-    );
-  },
-
   async useAsStyleRef(item) {
     const id = (item && item.id) || this.infoAsset && this.infoAsset.id;
     if (!id) return;
@@ -3580,10 +3537,6 @@ export const store = createStore("agent0StudioStore", {
         chat_model: this.chatModel, target_model: this.model,
       });
       if (data.prompt) this.prompt = data.prompt;
-      this.promptLimitInfo = {
-        limit: data.limit || 0, characters: data.characters || 0,
-        note: data.note || "", truncated: !!data.truncated_by_model, trimmed: !!data.trimmed_to_limit,
-      };
       if (data.note) this._notify("info", data.note);
       else this._notify("success", kind === "describe" ? "Prompt written from image" : "Prompt improved");
     } catch (err) {
@@ -3952,6 +3905,19 @@ export const store = createStore("agent0StudioStore", {
   },
 
   get nameEditorOpen() { return !!this.nameMode; },
+
+  // Label for the inline project editor: Delete “X” / Rename project / New
+  // project. A getter because the one-line Alpine expression with nested
+  // ternaries and a unicode escape was a JS syntax error.
+  get nameEditorLabel() {
+    const verb = this.nameMode === "delete" ? "Delete " : (this.nameMode === "rename" ? "Rename " : "New ");
+    let label = verb + (this.nameKind || "");
+    if (this.nameMode === "delete") {
+      const p = (this.projects || []).find((x) => x.id === this.project) || {};
+      label += " \u201c" + (p.name || "") + "\u201d";
+    }
+    return label;
+  },
 
   openNameEditor(kind, mode) {
     // Always start clean: a pending batch is armed by the caller AFTER this
@@ -4611,36 +4577,9 @@ export const store = createStore("agent0StudioStore", {
     if (next) {
       if (this.panel === "timeline") this.loadTimeline();
       else if (this.panel !== "media") this.openPanel("media");
-      const after = () => {
-        this._measureLibBar();
-        this._watchLibBar();
-      };
-      if (window.Alpine && window.Alpine.nextTick) window.Alpine.nextTick(after);
-      else setTimeout(after, 0);
     } else {
-      if (this._libBarObs) { try { this._libBarObs.disconnect(); } catch (err) {} this._libBarObs = null; }
       if (host) host.classList.remove("vs-lib-host");
-      try { document.documentElement.style.removeProperty("--vs-libbar-h"); } catch (err) {}
     }
-  },
-
-  _measureLibBar() {
-    try {
-      const el = document.querySelector(".vs-lib-floats");
-      if (!el) return;
-      this.libBarHeight = el.offsetHeight || 0;
-      document.documentElement.style.setProperty("--vs-libbar-h", this.libBarHeight + "px");
-    } catch (err) { /* layout measurement is best effort */ }
-  },
-
-  _watchLibBar() {
-    if (this._libBarObs || typeof ResizeObserver === "undefined") return;
-    try {
-      const el = document.querySelector(".vs-lib-floats");
-      if (!el) return;
-      this._libBarObs = new ResizeObserver(() => this._measureLibBar());
-      this._libBarObs.observe(el);
-    } catch (err) { /* optional */ }
   },
 
   async openPanel(name) {
