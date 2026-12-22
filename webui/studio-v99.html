@@ -1,8 +1,8 @@
 <html>
 <head>
   <title>A0 Studio</title>
-  <link rel="stylesheet" href="/plugins/agent0studio/webui/studio.css?v=1797975433">
-  <script type="module" src="/plugins/agent0studio/webui/studio-store-v85.js?v=1797975433"></script>
+  <link rel="stylesheet" href="/plugins/agent0studio/webui/studio.css?v=1797978659">
+  <script type="module" src="/plugins/agent0studio/webui/studio-store-v85.js?v=1797978659"></script>
 </head>
 <body>
 <div x-data>
@@ -1605,19 +1605,26 @@
           </template>
 
           <template x-if="$store.agent0StudioStore.infoAsset && $store.agent0StudioStore.infoAsset.prompt">
-            <div style="margin-bottom:.5rem">
+            <div style="margin-bottom:.35rem">
               <div class="vs-label">Prompt</div>
               <div class="vs-info-prompt" x-text="$store.agent0StudioStore.infoAsset.prompt"></div>
+            </div>
+          </template>
+
+          <!-- actions: always shown for any image, even one with no prompt (edits, upscales) -->
+          <template x-if="$store.agent0StudioStore.infoAsset">
+            <div style="margin-bottom:.5rem">
               <div class="vs-row" style="margin-top:.3rem">
-                <button class="vs-btn" @click="$store.agent0StudioStore.copyPrompt()">Copy prompt</button>
-                <button class="vs-btn" @click="$store.agent0StudioStore.usePrompt()">Use prompt</button>
+                <button class="vs-btn" x-show="$store.agent0StudioStore.infoAsset.prompt"
+                        @click="$store.agent0StudioStore.copyPrompt()">Copy prompt</button>
+                <button class="vs-btn" x-show="$store.agent0StudioStore.infoAsset.prompt"
+                        @click="$store.agent0StudioStore.usePrompt()">Use prompt</button>
                 <button class="vs-btn" @click="$store.agent0StudioStore.reuseSettings()"
                         title="Restore the model and every generation setting that made this image">Reuse settings</button>
                 <button class="vs-btn" x-show="$store.agent0StudioStore.infoCanCompare"
                         @click="$store.agent0StudioStore.openCompareBatch($store.agent0StudioStore.infoAsset)"
                         title="Compare every image made from this same prompt - keep some, delete the rest">Compare same prompt</button>
                 <button class="vs-btn" @click="$store.agent0StudioStore.useAsStyleRef()"
-                        :disabled="!$store.agent0StudioStore.infoAsset"
                         title="Add this image as a reference - a selected model that cannot use references is cleared so you can pick a reference-capable or editing model">Use as reference</button>
               </div>
               <div class="vs-row" style="margin-top:.35rem;align-items:center">
