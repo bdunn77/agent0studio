@@ -500,6 +500,13 @@ export const store = createStore("agent0StudioStore", {
 
   async onOpen() {
     if (this.ready) return;
+    // The studio modal fills the Agent Zero window by default; the library
+    // expand button only switches to the library-only view inside it.
+    try {
+      const root = document.querySelector(".vs-root");
+      const host = root && root.closest(".modal-inner");
+      if (host) host.classList.add("vs-studio-host");
+    } catch (err) {}
     this.installShortcuts();
     this.installPaste();
     this.loadSavedPrompts();
@@ -535,6 +542,7 @@ export const store = createStore("agent0StudioStore", {
     this.libraryExpanded = false;
     try {
       for (const el of document.querySelectorAll(".modal-inner.vs-lib-host")) el.classList.remove("vs-lib-host");
+      for (const el of document.querySelectorAll(".modal-inner.vs-studio-host")) el.classList.remove("vs-studio-host");
     } catch (err) {}
   },
 

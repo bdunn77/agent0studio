@@ -193,6 +193,11 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 
 ## Changelog
 
+### 1.46.0 - studio fills the window by default; expanded grid no longer stacks
+
+- The studio modal now opens at the full Agent Zero window size (the same size the expanded library used to jump to). The **Expand library** button still switches to the library-only view (header hidden, prompt/model column hidden) inside that window, and does not change the window size any more.
+- Fixed the expanded-library thumbnail stacking: the grid now sets `grid-auto-rows:max-content`, so each row is sized by the square tile (aspect-ratio) instead of Chromium sizing the implicit tracks from the image min-content (~119px for a 178px tile), which made rows overlap and thumbnails pile on top of each other once many images were loaded.
+
 ### 1.45.1 - dead-code sweep after the tab removal and library expansion
 
 - Removed unused store members left behind by earlier UI rewrites: `aspectRatios`, `doodleOpacity`, `displayH`, `promptLimitInfo`, `newModels`, `previousImage` and the unused getters `compareBatchCards`, `canvasTrashLabel`, `editModelLabel`, `editSourceRef`, `negativePromptLimit`, `editExtrasInfo`, `styleRefModels`.
