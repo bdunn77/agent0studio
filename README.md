@@ -37,7 +37,7 @@ plugin's own `data/` directory and are removed with the plugin.
 | AI edit | Image editing models (`type=inpaint`, 40 models) via `/v1/image/edit`, whole-image, **mask** (only the painted area is reworked) or **doodle** (a coloured sketch drawn over the picture — say what each colour becomes), up to each model's `maxInputImages` references, stroke undo, softness and colour-match blending; models the gateway refuses are flagged unavailable |
 | Other edits | Rotate, flip horizontal/vertical, flatten transparency |
 | Text on image | 28 bundled fonts (plus a system fallback), size, colour, outline, left/centre/right alignment, multi-line, dragged into place on the canvas |
-| Library | Persistent on-disk library with thumbnails, search, sort, favourites, projects (collections with subprojects), trash with restore, duplicate cleanup, contact sheet, image details with provenance, paste an image from the clipboard (Ctrl+V), upload images from disk with the Upload button beside Paste image |
+| Library | Persistent on-disk library with thumbnails, search, sort, favourites, projects (collections with subprojects), trash with restore, duplicate cleanup, contact sheet, image details with provenance, paste an image from the clipboard (Ctrl+V), upload images from disk with the Upload button beside Paste image. **Expand library** fills the studio window with the Media grid or Timeline, larger thumbnails and a floating tools strip (select, favourite, compare, sheet, download, file into project, trash) that stays pinned while browsing; click an image to view it full size, Esc to shrink back |
 | Canvas | Two-press trash button for the image on the canvas (moves it to the trash and clears every view in one step), favourite toggle, upload, info, copy |
 | Viewing | Zoom 25%–1600%, 1:1, full-size fit-to-screen viewer, before/after (A/B) comparison picked by thumbnail, arrow-key navigation, timeline |
 | Export | Presets for web / Instagram / print / transparent / original; the PNG presets embed the prompt, model and seed as PNG text metadata |
@@ -192,6 +192,12 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 - The 28 fonts bundled under `fonts/` are Google Fonts under their original licences (see `fonts/NOTICE.md`).
 
 ## Changelog
+
+### 1.45.0 - expand library (full-screen media / timeline view)
+
+- Added an **Expand library** button beside Media / Timeline. It fills the studio window with the active view (Media grid or Timeline) at larger thumbnail sizes so far more images fit on screen, with the library tools strip (view switch, selection count, favourite, compare, sheet, download, file into project, trash, clear) floating pinned at the top.
+- Selecting works as before inside the expanded view: Ctrl/Cmd+click, Shift+click, drag marquee and Ctrl+A. Deleting, filing into a project, favouriting and the trash drawer all work without leaving the expanded view; the trash panel is enlarged as well.
+- A plain click on an image in the expanded view opens the full-size viewer on top of the library (Esc/Close returns to the library, Esc again shrinks it). The studio modal grows to the full viewport while expanded and restores on shrink or close.
 
 ### 1.44.0 — image-first release (tabs removed)
 

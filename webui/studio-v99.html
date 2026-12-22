@@ -1,13 +1,13 @@
 <html>
 <head>
   <title>A0 Studio</title>
-  <link rel="stylesheet" href="/plugins/agent0studio/webui/studio.css?v=1797912000">
-  <script type="module" src="/plugins/agent0studio/webui/studio-store-v85.js?v=1797912000"></script>
+  <link rel="stylesheet" href="/plugins/agent0studio/webui/studio.css?v=1797924963">
+  <script type="module" src="/plugins/agent0studio/webui/studio-store-v85.js?v=1797924963"></script>
 </head>
 <body>
 <div x-data>
   <template x-if="$store.agent0StudioStore">
-    <div class="vs-root" x-init="$store.agent0StudioStore.closeDuplicateStudios($el); $store.agent0StudioStore.onOpen()" x-destroy="$store.agent0StudioStore.cleanup()">
+    <div class="vs-root" :class="$store.agent0StudioStore.libraryExpanded && 'vs-lib-expanded'" x-init="$store.agent0StudioStore.closeDuplicateStudios($el); $store.agent0StudioStore.onOpen()" x-destroy="$store.agent0StudioStore.cleanup()">
         <!-- always reachable on phones: the modal header close button can sit under Safari's bottom bars -->
         <button class="vs-mobile-exit" @click="closeModal()" title="Close the studio" aria-label="Close the studio">✕ Exit</button>
 
@@ -661,7 +661,11 @@
                     :disabled="!$store.agent0StudioStore.image || $store.agent0StudioStore.libraryBusy"
                     :title="$store.agent0StudioStore.canvasTrashTitle"
                     @click="$store.agent0StudioStore.armCanvasDelete()"
-                    x-text="$store.agent0StudioStore.canvasTrashLabel"></button>
+                    aria-label="Move the canvas image to the trash">
+                    <svg class="vs-trash-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false">
+                      <path fill="currentColor" d="M9.5 3.5h5a1 1 0 0 1 1 1V5.5h4v1.8H4.5V5.5h4V4.5a1 1 0 0 1 1-1Zm-3 4.9h11l-.85 11.1a1.8 1.8 0 0 1-1.8 1.65H8.15a1.8 1.8 0 0 1-1.8-1.65L5.5 8.4Zm3.1 1.9v8.9h1.6v-8.9H9.6Zm3.2 0v8.9h1.6v-8.9h-1.6Z"/>
+                    </svg>
+            </button>
             <button class="vs-btn" @click="$store.agent0StudioStore.panel='tools'" :class="$store.agent0StudioStore.panel==='tools' && 'active'">Tools</button>
             <button class="vs-btn" @click="$store.agent0StudioStore.undo()" :disabled="!$store.agent0StudioStore.canUndo" title="Undo">↶</button>
             <button class="vs-btn" @click="$store.agent0StudioStore.redo()" :disabled="!$store.agent0StudioStore.canRedo" title="Redo">↷</button>
@@ -800,10 +804,17 @@
             </div>
           </div>
 
-          <!-- Library view switch: sits below the image, above the panels it opens -->
+          <!-- Library view switch + selection tools. When the library is
+               expanded these become the floating bar pinned to the top. -->
+          <div class="vs-lib-floats" :class="$store.agent0StudioStore.libraryExpanded && 'vs-lib-floats-fixed'">
           <div class="vs-row vs-panel-switch">
             <button class="vs-btn" @click="$store.agent0StudioStore.openPanel('media')" :class="$store.agent0StudioStore.panel==='media' && 'vs-btn-primary'">Media</button>
             <button class="vs-btn" @click="$store.agent0StudioStore.openPanel('timeline')" :class="$store.agent0StudioStore.panel==='timeline' && 'vs-btn-primary'">Timeline</button>
+            <button class="vs-btn vs-lib-expand-btn" @click="$store.agent0StudioStore.toggleLibraryExpanded()"
+                    :class="$store.agent0StudioStore.libraryExpanded && 'vs-btn-primary'"
+                    :title="$store.agent0StudioStore.libraryExpanded ? 'Shrink the library back into the studio' : 'Expand the library to fill the screen'"
+                    x-text="$store.agent0StudioStore.libraryExpanded ? '⤡ Shrink library' : '⤢ Expand library'"></button>
+            <span class="vs-hint" x-show="$store.agent0StudioStore.libraryExpanded">Click an image to view it full size · Ctrl/Cmd+click, Shift+click or drag to select</span>
           </div>
 
             <div class="vs-batchbar" :class="!$store.agent0StudioStore.selectedCount && 'vs-batchbar-idle'"
@@ -848,9 +859,10 @@
               <button class="vs-btn" @click="$store.agent0StudioStore.batchVerb('trash')">Trash</button>
               <button class="vs-btn" @click="$store.agent0StudioStore.clearSelection()">Clear</button>
             </div>
+          </div>
 
           <!-- TIMELINE -->
-          <div class="vs-card" x-show="$store.agent0StudioStore.panel==='timeline'">
+          <div class="vs-card" data-lib-expand-card x-show="$store.agent0StudioStore.panel==='timeline'" :class="$store.agent0StudioStore.libraryExpanded && 'vs-lib-full'">
             <div class="vs-row" style="margin-bottom:.5rem">
               <strong style="font-size:.85rem">Timeline</strong>
               <span class="vs-hint" x-text="$store.agent0StudioStore.timelineItems.length+' events'"></span>
@@ -885,7 +897,7 @@
             </div>
           </div>
 
-            <div class="vs-trash" x-show="$store.agent0StudioStore.trashOpen" style="display:none">
+            <div class="vs-trash" data-lib-expand-card x-show="$store.agent0StudioStore.trashOpen" style="display:none" :class="$store.agent0StudioStore.libraryExpanded && 'vs-lib-full'">
               <div class="vs-row" style="margin-bottom:.35rem">
                 <strong style="font-size:.8rem">Trash</strong>
                 <span class="vs-hint" x-text="$store.agent0StudioStore.trashItems.length+' item(s)'"></span>
@@ -912,7 +924,7 @@
               </div>
             </div>
           <!-- MEDIA / library -->
-          <div class="vs-card" x-show="$store.agent0StudioStore.panel==='media'">
+          <div class="vs-card" data-lib-expand-card x-show="$store.agent0StudioStore.panel==='media'" :class="$store.agent0StudioStore.libraryExpanded && 'vs-lib-full'">
             <div class="vs-row" style="margin-bottom:.5rem">
               <strong style="font-size:.85rem">Library</strong>
               <span class="vs-hint" x-text="$store.agent0StudioStore.libraryTotal+' images'"></span>

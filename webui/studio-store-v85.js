@@ -60,6 +60,8 @@ export const store = createStore("agent0StudioStore", {
   genActive: 0,
   canvasSeq: 0,
   panel: "media",
+  libraryExpanded: false,
+  libBarHeight: 0,
 
   // --------------------------------------------------------------- catalogue
   models: [],
@@ -544,6 +546,12 @@ export const store = createStore("agent0StudioStore", {
 
   cleanup() {
     if (catalogTimer) { clearInterval(catalogTimer); catalogTimer = null; }
+    if (this._libBarObs) { try { this._libBarObs.disconnect(); } catch (err) {} this._libBarObs = null; }
+    this.libraryExpanded = false;
+    try {
+      for (const el of document.querySelectorAll(".modal-inner.vs-lib-host")) el.classList.remove("vs-lib-host");
+      document.documentElement.style.removeProperty("--vs-libbar-h");
+    } catch (err) {}
   },
 
   // -------------------------------------------------------- clipboard paste
@@ -757,14 +765,20 @@ export const store = createStore("agent0StudioStore", {
         const mod = event.ctrlKey || event.metaKey;
 
         if (key === "escape") {
+          // The studio owns Escape while one of its layers is open: consume it
+          // so the framework modal handler does not close the whole studio.
+          const take = () => { event.preventDefault(); event.stopPropagation(); };
           if (this._marqueeTs) this._marqueeTs = 0;
-          if (this.selection && this.selection.length) { this.clearSelection(); event.preventDefault(); return; }
-          if (this.fullView) { this.closeFullView(); event.preventDefault(); return; }
-          if (this.infoAsset) { this.closeInfo(); event.preventDefault(); return; }
-          if (this.cropMode) { this.cropMode = false; event.preventDefault(); return; }
-          if (this.textEdit) { this.textEdit = false; event.preventDefault(); return; }
-          if (this.maskOn) { this.maskOn = false; event.preventDefault(); return; }
-          if (this.compareMode) { this.compareMode = false; event.preventDefault(); return; }
+          // Overlays close before the selection is cleared: Escape in the
+          // full-size viewer must return to the library, not deselect it.
+          if (this.fullView) { this.closeFullView(); take(); return; }
+          if (this.infoAsset) { this.closeInfo(); take(); return; }
+          if (this.selection && this.selection.length) { this.clearSelection(); take(); return; }
+          if (this.cropMode) { this.cropMode = false; take(); return; }
+          if (this.textEdit) { this.textEdit = false; take(); return; }
+          if (this.maskOn) { this.maskOn = false; take(); return; }
+          if (this.compareMode) { this.compareMode = false; take(); return; }
+          if (this.libraryExpanded) { this.toggleLibraryExpanded(false); take(); return; }
           return;
         }
 
@@ -817,7 +831,12 @@ export const store = createStore("agent0StudioStore", {
         // A shortcut must never break the UI.
       }
     };
-    document.addEventListener("keydown", onKey);
+    // Captured on the document: the framework mounts a bubble-phase keydown
+    // handler that closes the top modal on Escape (modals.js). A studio key
+    // handled here (full-size viewer, info panel, selection, the expanded
+    // library) must NOT fall through to that, or Escape would close the
+    // whole studio instead of stepping back one layer.
+    document.addEventListener("keydown", onKey, true);
   },
 
   closeDuplicateStudios(currentEl) {
@@ -4225,6 +4244,7 @@ export const store = createStore("agent0StudioStore", {
     }
     this._selAnchor = item.id;
     this.openAsset(item);
+    if (this.libraryExpanded) this.openFullView();
   },
 
   // Left-button drag over the library grid, the compare grid or the small
@@ -4576,6 +4596,53 @@ export const store = createStore("agent0StudioStore", {
     } catch (err) { this._notify("error", `Timeline: ${err.message}`); }
   },
 
+  // Expand the library (media grid or timeline) to fill the studio window:
+  // the card is fixed inside the modal and the tools strip floats at the top.
+  toggleLibraryExpanded(force) {
+    const next = typeof force === "boolean" ? force : !this.libraryExpanded;
+    if (next === this.libraryExpanded) return;
+    this.libraryExpanded = next;
+    let host = null;
+    try {
+      const root = document.querySelector(".vs-root");
+      host = root ? root.closest(".modal-inner") : null;
+    } catch (err) { host = null; }
+    if (host) host.classList.toggle("vs-lib-host", next);
+    if (next) {
+      if (this.panel === "timeline") this.loadTimeline();
+      else if (this.panel !== "media") this.openPanel("media");
+      const after = () => {
+        this._measureLibBar();
+        this._watchLibBar();
+      };
+      if (window.Alpine && window.Alpine.nextTick) window.Alpine.nextTick(after);
+      else setTimeout(after, 0);
+    } else {
+      if (this._libBarObs) { try { this._libBarObs.disconnect(); } catch (err) {} this._libBarObs = null; }
+      if (host) host.classList.remove("vs-lib-host");
+      try { document.documentElement.style.removeProperty("--vs-libbar-h"); } catch (err) {}
+    }
+  },
+
+  _measureLibBar() {
+    try {
+      const el = document.querySelector(".vs-lib-floats");
+      if (!el) return;
+      this.libBarHeight = el.offsetHeight || 0;
+      document.documentElement.style.setProperty("--vs-libbar-h", this.libBarHeight + "px");
+    } catch (err) { /* layout measurement is best effort */ }
+  },
+
+  _watchLibBar() {
+    if (this._libBarObs || typeof ResizeObserver === "undefined") return;
+    try {
+      const el = document.querySelector(".vs-lib-floats");
+      if (!el) return;
+      this._libBarObs = new ResizeObserver(() => this._measureLibBar());
+      this._libBarObs.observe(el);
+    } catch (err) { /* optional */ }
+  },
+
   async openPanel(name) {
     this.panel = name;
     if (name === "timeline") await this.loadTimeline();
@@ -4585,7 +4652,12 @@ export const store = createStore("agent0StudioStore", {
   async openTimelineItem(item) {
     // Stay on the Timeline tab after loading the canvas image. Pass the row
     // itself so the canvas has prompt/model/dimensions before asset_info lands.
-    if (item && item.id) await this.openAsset(item, { keepPanel: true });
+    if (!item || !item.id) return;
+    const pending = this.openAsset(item, { keepPanel: true });
+    // openAsset paints the canvas synchronously, so the full-size viewer can
+    // open at once while asset_info still resolves in the background.
+    if (this.libraryExpanded && this.image) this.openFullView();
+    await pending;
   },
 
   // One asset_info per id per session: re-clicking an image must not pay for
