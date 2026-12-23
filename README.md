@@ -100,8 +100,8 @@ the live catalogue; the UI hides what a model cannot accept and the backend stri
 extra before sending.
 
 The key's upscale models (`GET /v1/models?type=upscale`, e.g. Venice `upscaler` at 2x/4x) are listed in the Upscale picker and sent to the gateway first; the gateway does not route `/v1/image/upscale` yet (404), so the plugin falls back to the free local engine and says so in a notice. The plugin cannot make
-video or audio: the A0 key does not expose those models, and the Video/Audio tabs are disabled
-for that reason.
+video or audio: the A0 key does not expose those models, and the studio is image-only (the old
+disabled Video/Audio tabs were removed in 1.44.0).
 
 ### Per-model request rules
 
@@ -164,7 +164,7 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 | `helpers/studio.py` | config, API key resolution, library index and storage |
 | `helpers/fonts.py` | bundled font registry |
 | `helpers/surprise.py` | offline procedural prompt generator |
-| `webui/studio-v99.html`, `webui/studio-store-v85.js`, `webui/studio.css`, `webui/config.html` | the Alpine.js UI and the plugin settings screen |
+| `webui/studio-v99.html`, `webui/studio-store-v85.js`, `webui/studio.css`, `webui/config.html`, `webui/adjust-pipeline.js` | the Alpine.js UI, the live adjust preview mirror (`adjust-pipeline.js`, same math as `helpers/image_engine.adjust()`) and the plugin settings screen |
 | `extensions/webui/sidebar-quick-actions-main-start/studio-entry.html` | sidebar Quick Actions button |
 | `fonts/` | 28 bundled typefaces (OFL / Apache — see `fonts/NOTICE.md`) |
 
