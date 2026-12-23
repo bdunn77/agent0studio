@@ -193,6 +193,15 @@ The API key is **not** stored in this plugin: it is read from `API_KEY_A0_VENICE
 
 ## Changelog
 
+### 1.47.4 - project move is serialized and the info panel follows it
+
+- Fixed: changing an image's project twice quickly could send the two writes out of order and leave the saved project disagreeing with the dropdown. Writes are now chained so the last choice the user made is the one that sticks.
+- The open image-details panel (and every in-memory copy of the image) is updated immediately after a move, so the Project select can no longer snap back to the old value.
+
+### 1.47.3 - image details actions always visible
+
+- The image-details action buttons were only rendered when the image carried a prompt, so upscales and edits had no action strip. They are now always shown.
+
 ### 1.47.2 - delete forever actually deletes
 
 - Fixed: after confirming **Delete forever** the toast said "0 image(s) deleted forever" and the image stayed in the trash. Cause: the running server still had the previous `helpers/studio.py` loaded (plugin toggles do not purge the `usr.plugins` module namespace), so the library `batch` handler never saw the new `purge` verb and silently reported `affected: 0`. The module namespace was purged in the running server and verified live: a trashed test image is now purged (`affected: 1`, trash count 483 -> 482, gone from the trash list).

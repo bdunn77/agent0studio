@@ -1,8 +1,8 @@
 <html>
 <head>
   <title>A0 Studio</title>
-  <link rel="stylesheet" href="/plugins/agent0studio/webui/studio.css?v=1797978659">
-  <script type="module" src="/plugins/agent0studio/webui/studio-store-v85.js?v=1797978659"></script>
+  <link rel="stylesheet" href="/plugins/agent0studio/webui/studio.css?v=1797983200">
+  <script type="module" src="/plugins/agent0studio/webui/studio-store-v85.js?v=1797983200"></script>
 </head>
 <body>
 <div x-data>
@@ -1631,6 +1631,7 @@
                 <span class="vs-label" style="margin:0">Project</span>
                 <select class="vs-select" style="flex:1"
                         :value="$store.agent0StudioStore.infoAsset.project || ''"
+                        x-effect="(() => { const s = $store.agent0StudioStore; const v = (s.infoAsset && s.infoAsset.project) || ''; void s.projects.length; $nextTick(() => { if ($el.value !== v) $el.value = v; }); })()"
                         @change="$store.agent0StudioStore.assignToProject($store.agent0StudioStore.infoAsset, $event.target.value)">
                   <option value="">No project</option>
                   <template x-for="p in $store.agent0StudioStore.projects" :key="p.id">

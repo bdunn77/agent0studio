@@ -3938,6 +3938,12 @@ export const store = createStore("agent0StudioStore", {
       const data = await this._call("library", {
         action: "batch", verb: "project", ids, project: projectId || "",
       });
+      // Keep an open info panel consistent when its asset was in the batch.
+      const target = projectId || "";
+      const moved = new Set(ids);
+      const patch = (obj) => { if (obj && moved.has(obj.id)) obj.project = target; };
+      patch(this.infoAsset);
+      patch(this.currentAsset);
       this.selection = [];
       await this.loadProjects();
       await this.loadLibrary(1);
@@ -4218,10 +4224,32 @@ export const store = createStore("agent0StudioStore", {
   async assignToProject(record, projectId) {
     const id = record && record.id;
     if (!id) return;
-    try {
-      await this._call("library", { action: "set_project", id, project: projectId || "" });
+    const target = projectId || "";
+    // Serialize the writes: if the user changes the project twice quickly, the
+    // second request must not reach the server before the first (out-of-order
+    // writes would leave the disk disagreeing with the dropdown). Chaining
+    // also means the last choice the user made is the one that sticks.
+    const run = async () => {
+      await this._call("library", { action: "set_project", id, project: target });
+      // Patch every in-memory copy before the library reload so the open info
+      // panel reflects the change at once. Without this the x-effect pulled
+      // the select back to the old project, and re-picking that old project
+      // fired no change event because the select already displayed it.
+      const patch = (obj) => { if (obj && obj.id === id) obj.project = target; };
+      patch(this.infoAsset);
+      patch(this.currentAsset);
+      patch(record);
+      for (const list of [this.library, this.lastBatch, this.compareBatch]) {
+        if (Array.isArray(list)) list.forEach(patch);
+      }
+      if (this.compareReference) patch(this.compareReference);
       await this.reloadLibrary();
-      const name = ((this.projects || []).find((p) => p.id === projectId) || {}).name;
+    };
+    const prev = this._projectAssignChain || Promise.resolve();
+    const link = (this._projectAssignChain = prev.then(run, run));
+    try {
+      await link;
+      const name = ((this.projects || []).find((p) => p.id === target) || {}).name;
       this._notify("success", name ? `Moved to ${name}` : "Removed from the project");
     } catch (err) {
       this._notify("error", err.message);
