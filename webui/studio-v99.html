@@ -1,8 +1,8 @@
 <html>
 <head>
   <title>A0 Studio</title>
-  <link rel="stylesheet" href="/plugins/agent0studio/webui/studio.css?v=1797983200">
-  <script type="module" src="/plugins/agent0studio/webui/studio-store-v85.js?v=1797983200"></script>
+  <link rel="stylesheet" href="/plugins/agent0studio/webui/studio.css?v=1798030000">
+  <script type="module" src="/plugins/agent0studio/webui/studio-store-v85.js?v=1798030000"></script>
 </head>
 <body>
 <div x-data>
@@ -308,8 +308,9 @@
               <template x-if="$store.agent0StudioStore.showGenerationOptions">
                 <div>
                   <label class="vs-label">Seed
-                  <span class="vs-hint" x-text="$store.agent0StudioStore.lastSeed !== null && $store.agent0StudioStore.lastSeed !== undefined ? '(last run: '+$store.agent0StudioStore.lastSeed+')' : ''"></span>
-                </label>
+                    <button type="button" class="vs-tip" aria-label="What is a seed?" data-tip="Controls the random starting noise. Same seed + same prompt + same settings = the same image, so lock it to tweak one thing at a time. Leave blank for a fresh random seed each run; 'Last' reuses the previous run's seed. Range 0-999,999,999.">?</button>
+                    <span class="vs-hint" x-text="$store.agent0StudioStore.lastSeed !== null && $store.agent0StudioStore.lastSeed !== undefined ? '(last run: '+$store.agent0StudioStore.lastSeed+')' : ''"></span>
+                  </label>
                 <div class="vs-row" style="gap:.25rem">
                   <input class="vs-input" style="flex:1" type="number" min="0" :max="$store.agent0StudioStore.MAX_SEED" x-model.number="$store.agent0StudioStore.seed" placeholder="random" title="0 to 999,999,999 - larger seeds are rejected by the gateway">
                   <button class="vs-btn" @click="$store.agent0StudioStore.randomSeed()" title="Pick a random seed">Random</button>
@@ -321,7 +322,10 @@
               <template x-if="$store.agent0StudioStore.showGenerationOptions">
                 <div class="vs-row">
                   <div style="flex:1">
-                    <label class="vs-label">CFG <span class="vs-hint">0.1–20</span></label>
+                    <label class="vs-label">CFG
+                      <button type="button" class="vs-tip" aria-label="What is CFG?" data-tip="CFG (classifier-free guidance) sets how strictly the prompt is followed. Around 7 is balanced; 2-5 is looser and more surprising; 10-15 is stricter and more literal; above ~15 can look over-cooked (harsh contrast, clipped colour). Leave blank to use the model's own default. 0.1-20.">?</button>
+                      <span class="vs-hint">0.1–20</span>
+                    </label>
                     <input class="vs-input" type="number" step="0.5" min="0.1" max="20" x-model.number="$store.agent0StudioStore.cfgScale" placeholder="auto">
                   </div>
                 </div>

@@ -192,20 +192,27 @@ def _parse_index(raw: str) -> dict:
         return {}
 
 
-def _exif_meta(path: Path) -> dict:
-    """Recover prompt/model/seed from the image's embedded EXIF, when present.
+def _exif_meta(source) -> dict:
+    """Recover prompt/model/seed from an image's embedded EXIF, when present.
 
-    A record lost from the index can still be identified: the gateway stamps a
-    Venice.ai UserComment holding `{"generationParams":{modelName,prompt,seed,steps}}`
-    into every image it returns. Reading it turns a useless "recovered" entry
-    back into the real generation record.
+    `source` may be a Path or the raw image bytes. A record lost from the index
+    can still be identified, and a fresh generation can recover the seed the
+    gateway actually used even when the caller sent none: the gateway stamps a
+    Venice.ai UserComment holding
+    `{"generationParams":{modelName,prompt,seed,steps}}` into every image it
+    returns. Reading it turns a useless "recovered" entry back into the real
+    generation record.
     """
     try:
         # The Exif object is lazy: its IFD is read from the file on access, so
         # it must be resolved INSIDE the open() block. Reading it afterwards
         # raised and silently returned no metadata at all.
         comment = None
-        with ie.Image.open(path) as opened:
+        if isinstance(source, (bytes, bytearray, memoryview)):
+            opener = ie.Image.open(io.BytesIO(bytes(source)))
+        else:
+            opener = ie.Image.open(source)
+        with opener as opened:
             exif = opened.getexif()
             if not exif:
                 return {}
@@ -536,6 +543,19 @@ def add_asset(blob: bytes, mime: str = "image/png", meta: dict | None = None,
         "created": time.time(),
     }
     record.update(meta or {})
+
+    # The gateway stamps the seed it actually used into the image EXIF. When
+    # the user left the seed field blank, the request carried None, so read it
+    # back from the bytes - otherwise the image can never be reproduced.
+    if record.get("seed") in (None, ""):
+        try:
+            exif_meta = _exif_meta(blob)
+            if exif_meta.get("seed") is not None:
+                record["seed"] = exif_meta["seed"]
+            if not record.get("steps") and exif_meta.get("steps"):
+                record["steps"] = exif_meta["steps"]
+        except Exception:
+            pass
 
     try:
         decoded = image if image is not None else ie.decode(blob)

@@ -5134,6 +5134,13 @@ export const store = createStore("agent0StudioStore", {
     };
     add("Model", a.model);
     if (Array.isArray(a.models) && a.models.length) add("Models", a.models.join(", "));
+    // Reproducibility: the seed and CFG that actually produced this image.
+    const st = a.settings || {};
+    const seedVal = (a.seed !== undefined && a.seed !== null && a.seed !== "") ? a.seed : st.seed;
+    if (seedVal !== undefined && seedVal !== null && seedVal !== "") add("Seed", seedVal);
+    if (st.cfg_scale !== undefined && st.cfg_scale !== null && st.cfg_scale !== "") add("CFG", st.cfg_scale);
+    if (st.steps !== undefined && st.steps !== null && st.steps !== "") add("Steps", st.steps);
+    if (st.style_preset) add("Style preset", st.style_preset);
     add("Size", a.width && a.height ? `${a.width} x ${a.height}` : null);
     add("Format", (a.mime || "").replace("image/", "").toUpperCase());
     add("File size", a.bytes ? `${Math.round(a.bytes / 1024)} KB` : null);

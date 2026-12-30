@@ -7,7 +7,9 @@
 @media(max-width:900px){.vs-body{grid-template-columns:1fr}}
 .vs-panel{display:flex;flex-direction:column;gap:.6rem}
 .vs-card{border:1px solid var(--color-border,#3333);border-radius:.6rem;padding:.6rem;background:var(--color-background-secondary,#0001)}
-.vs-label{font-size:.72rem;text-transform:uppercase;letter-spacing:.04em;opacity:.6;margin-bottom:.2rem;display:block}
+.vs-label{font-size:.72rem;text-transform:uppercase;letter-spacing:.04em;color:rgba(255,255,255,.6);margin-bottom:.2rem;display:block}
+/* NOTE: labels use colour alpha, not `opacity`, so a .vs-tip bubble inside a
+   label is not rendered through a group-opacity layer (it must stay opaque). */
 .vs-prompt{width:100%;min-height:110px;resize:vertical;border-radius:.5rem;padding:.55rem;border:1px solid var(--color-border,#3333);background:var(--color-background,#0002);color:inherit;font:inherit}
 .vs-row{display:flex;gap:.45rem;align-items:center;flex-wrap:wrap}
 .vs-btn{padding:.4rem .75rem;border-radius:.45rem;border:1px solid var(--color-border,#3333);background:transparent;color:inherit;cursor:pointer;font-size:.82rem}
@@ -45,6 +47,21 @@
 .vs-spin{width:14px;height:14px;border:2px solid #fff4;border-top-color:#5b7cfa;border-radius:50%;animation:vs-spin .8s linear infinite}
 @keyframes vs-spin{to{transform:rotate(360deg)}}
 .vs-hint{font-size:.72rem;opacity:.6}
+/* hover/focus help bubble for a small '?' next to a label */
+.vs-tip{position:relative;display:inline-flex;align-items:center;justify-content:center;
+  width:14px;height:14px;margin-left:.25rem;border-radius:50%;cursor:help;
+  font-size:.68rem;font-weight:700;line-height:1;
+  border:1px solid currentColor;background:transparent;color:inherit;padding:0;vertical-align:middle;
+  /* no opacity here: the ::after bubble is a child and would inherit it */
+  color:rgba(255,255,255,.72)}
+.vs-tip:hover,.vs-tip:focus{outline:none;color:#fff;border-color:#5b7cfa}
+.vs-tip::after{content:attr(data-tip);position:absolute;left:50%;bottom:calc(100% + 6px);
+  transform:translateX(-50%);min-width:180px;max-width:280px;padding:.45rem .55rem;
+  border-radius:.35rem;background:#12151d;color:#f2f5fb;border:1px solid #4a5570;
+  font-size:.74rem;font-weight:400;line-height:1.4;text-align:left;white-space:normal;
+  box-shadow:0 6px 18px #000c;pointer-events:none;opacity:0;visibility:hidden;
+  transition:opacity .12s ease;z-index:40}
+.vs-tip:hover::after,.vs-tip:focus::after{opacity:1;visibility:visible}
 .vs-badge{font-size:.68rem;padding:.1rem .4rem;border-radius:.3rem;background:#ffffff18}
 /* ---- on-canvas text editor ---- */
 .vs-text-overlay{position:absolute;cursor:move;user-select:none;touch-action:none;line-height:1.1;
